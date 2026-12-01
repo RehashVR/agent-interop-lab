@@ -1,0 +1,12 @@
+schema_version: 1
+id: mock-demo
+name: Mock Demo
+description: Demonstrates a reproducible agent workflow using MockAdapter.
+agent:
+  adapter: mock
+task:
+  prompt: "Execute the sample task and return the expected result."
+timeout_seconds: 60
+assertions:
+  - type: output_contains
+    value: "interop demo passed"

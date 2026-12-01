@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Interop Run Report — {{ result.workflow_name }}</title>
+<style>
+  :root { --bg: #0b0c10; --panel: #15171f; --text: #c0c5cc; --muted: #7f8492; --accent: #5b8ff9; --ok: #2ecc71; --bad: #e74c3c; --border: #242631; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, sans-serif; background: var(--bg); color: var(--text); }
+  .wrap { max-width: 960px; margin: 32px auto; padding: 0 20px; }
+  header { border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 24px; }
+  header h1 { margin: 0 0 4px 0; font-size: 22px; letter-spacing: -0.3px; }
+  header .meta { color: var(--muted); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-bottom: 24px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .card h2 { margin: 0 0 12px 0; font-size: 15px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; font-size: 14px; }
+  .row b { color: #e2e8f0; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .tag.ok { background: #1b4332; color: var(--ok); }
+  .tag.bad { background: #4a1215; color: var(--bad); }
+  .tag.neutral { background: #242631; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
+  th { text-align: left; color: var(--muted); font-size: 12px; padding: 8px; border-bottom: 1px solid var(--border); }
+  td { padding: 8px; border-bottom: 1px solid var(--border); }
+  tr.pass td:first-child { color: var(--ok); font-weight: 600; }
+  tr.fail td:first-child { color: var(--bad); font-weight: 600; }
+  .status { margin-top: 20px; font-size: 18px; font-weight: 700; }
+  .status.passed { color: var(--ok); }
+  .status.failed { color: var(--bad); }
+  .error { background: #4a1215; border: 1px solid #7a2226; color: #f5b7b1; border-radius: 8px; padding: 12px; margin-top: 12px; font-size: 13px; }
+  .error b { color: #f5b7b1; }
+  .muted { color: var(--muted); }
+  .footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+  code { background: #1e212a; padding: 1px 6px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Workflow Run Report</h1>
+    <div class="meta">{{ result.workflow_name }} &nbsp;·&nbsp; <code>{{ result.workflow_id }}</code> &nbsp;·&nbsp; adapter: {{ result.adapter }} &nbsp;·&nbsp; run id: <code>{{ result.run_id }}</code></div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Run</h2>
+      <div class="row">
+        <div><b>Created at</b> {{ result.created_at }}</div>
+        <div><b>Interop version</b> {{ result.interop_version }}</div>
+        <div><b>Python version</b> {{ result.python_version }}</div>
+        <div><b>Timeout</b> {{ result.timeout_seconds }}s</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Metrics</h2>
+      <div class="row">
+        <div><b>Task completed</b>
+          {% if result.metrics.task_completed is none %}n/a
+          {% elif result.metrics.task_completed %}yes
+          {% else %}no{% endif %}</div>
+        <div><b>Assertion pass rate</b>
+          {% if result.metrics.assertion_pass_rate is none %}n/a
+          {% else %}{{ '%.2f%%' % (result.metrics.assertion_pass_rate * 100) }}{% endif %}</div>
+        <div><b>Duration</b>
+          {% if result.metrics.execution_duration_seconds is none %}n/a
+          {% else %}{{ '%.3fs' % result.metrics.execution_duration_seconds }}{% endif %}</div>
+        <div><b>Tool calls observed</b>
+          {% if result.metrics.tool_calls_observed is none %}n/a
+          {% else %}{{ result.metrics.tool_calls_observed }}{% endif %}</div>
+        {% if result.metrics.token_usage is not none %}
+        <div><b>Token usage</b> {{ result.metrics.token_usage }}</div>
+        {% endif %}
+        {% if result.metrics.estimated_cost_usd is not none %}
+        <div><b>Estimated cost</b> {{ '$%.4f' % result.metrics.estimated_cost_usd }}</div>
+        {% endif %}
+        <div><b>Failure category</b>
+          <span class="tag {{ 'ok' if result.metrics.failure_category is none else 'bad' }}">
+            {{ result.metrics.failure_category or 'none' }}</span></div>
+        <div><b>Timeout occurred</b>
+          <span class="tag {{ 'bad' if result.metrics.timeout_occurred else 'ok' }}">
+            {{ 'yes' if result.metrics.timeout_occurred else 'no' }}</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Assertions</h2>
+    {% if result.assertions %}
+    <table>
+      <thead><tr><th>Status</th><th>Type</th><th>Detail</th></tr></thead>
+      <tbody>
+      {% for a in result.assertions %}
+      <tr class="{{ 'pass' if a.passed else 'fail' }}">
+        <td>{{ 'PASS' if a.passed else 'FAIL' }}</td>
+        <td>{{ a.type }}</td>
+        <td>{{ a.detail }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">No assertions defined.</p>
+    {% endif %}
+  </div>
+
+  {% if result.error %}
+  <div class="card">
+    <h2>Error</h2>
+    <div class="error"><b>Type:</b> {{ result.error_type }}<br><b>Message:</b> {{ result.error }}</div>
+  </div>
+  {% endif %}
+
+  <div class="status {{ 'passed' if result.metrics.failure_category is none else 'failed' }}">
+    Overall status: {{ 'PASSED' if result.metrics.failure_category is none else 'FAILED' }}
+  </div>
+
+  <div class="footer">
+    Generated by Agent Interop Lab · Results stored locally under .interop/runs/ · Nothing is uploaded automatically.
+  </div>
+</div>
+</body>
+</html>

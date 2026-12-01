@@ -1,0 +1,12 @@
+schema_version: 1
+id: opencode-demo
+name: OpenCode Demo
+description: Demonstrates a workflow executed through the OpenCode adapter.
+agent:
+  adapter: opencode
+task:
+  prompt: "Say 'interop demo passed' and nothing else."
+timeout_seconds: 60
+assertions:
+  - type: output_contains
+    value: "interop demo passed"

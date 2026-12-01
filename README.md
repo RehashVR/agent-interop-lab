@@ -1,0 +1,128 @@
+# Agent Interop Lab
+
+**The Open-Source Compatibility and Reliability Testing Platform for AI Agents.**
+
+Agent Interop Lab verifies whether an AI agent actually completes a task instead
+of trusting its final textual response. It is a local-first, provider-independent
+CLI platform for reproducible cross-agent workflow testing and regression
+detection.
+
+## Problem
+
+Most agent evaluation tools trust the agent's final text — "I completed the task"
+— without independently verifying the outcome. Agent Interop Lab runs agents
+against YAML-defined workflows, evaluates observable assertions
+(`output_contains`, `file_exists`, `json_value_equals`, etc.), collects metrics,
+and stores reproducible results under `.interop/runs/`.
+
+## Features
+
+- **Core execution engine** — workflow loading, validation, agent adapter
+  selection, orchestration, timeouts, assertion evaluation, result storage,
+  reporting.
+- **MockAdapter** — deterministic, API-key-free testing for CI and offline use.
+- **OpenCodeAdapter** — drives the OpenCode CLI (`opencode run --format json`)
+  with argument arrays, structured output, timeouts, and credential redaction.
+  Parses newline-delimited JSON (NDJSON) event streams; malformed events are
+  skipped and never hide the rest of the stream.
+- **MCP integration** — STDIO and Streamable HTTP clients, server capability
+  inspection, tool discovery, structured response collection. Real-MCP
+  integration tests exercise a deterministic local test server over stdio
+  JSON-RPC (startup, discovery, invocation, structured responses, errors,
+  termination, timeouts).
+- **YAML workflows** — versioned schema with five assertion types.
+- **Benchmarking** — task completion, assertion pass rate, duration, tool calls,
+  token usage (only when provided), cost (only when data exists), failure
+  category, timeouts.
+- **Local-first storage** — JSON results under `.interop/runs/`; nothing is
+  uploaded automatically; no credentials or raw prompts stored by default.
+- **Reporting** — terminal (Rich), JSON, Markdown, and HTML reports.
+- **CLI** — `interop doctor`, `validate`, `run`, `report`, `mcp inspect`.
+
+## Installation
+
+```powershell
+uv sync --extra dev
+```
+
+This installs the package and dev dependencies into `.venv`.
+
+## Quickstart
+
+```powershell
+uv run interop --help
+uv run interop doctor
+uv run interop run examples/workflows/mock-demo.yaml
+uv run interop report latest
+```
+
+Generate an HTML report:
+
+```powershell
+uv run interop report latest --format html --out report.html
+```
+
+## Commands
+
+| Command | Purpose |
+|---------|---------|
+| `interop --help` | Show help |
+| `interop --version` | Show version |
+| `interop doctor` | Check environment and installed tooling |
+| `interop validate <workflow.yaml>` | Validate a workflow without running it |
+| `interop run <workflow.yaml>` | Run a workflow |
+| `interop report latest` | Show the latest run report |
+| `interop report <run-id>` | Show a specific run report |
+| `interop mcp inspect` | Inspect an MCP server |
+
+## Verification
+
+The test suite runs fully offline (no API keys, external AI subscriptions,
+running MCP servers, or internet required) and is enforced in CI on
+Windows, Linux, and macOS:
+
+| Check | Command | Result |
+|-------|---------|--------|
+| Unit + integration tests | `uv run pytest` | 64 passed, 1 skipped |
+| Coverage | `uv run pytest --cov=src/agent_interop_lab` | 75% overall |
+| Lint | `uv run ruff check src tests` | Clean |
+| Format | `uv run ruff format --check src tests` | Clean |
+| Static types | `uv run mypy src --strict` | Clean |
+
+The single skipped test is the optional live OpenCode integration test; run it
+only when explicitly opted in:
+
+```powershell
+$env:INTEROP_LIVE_OPENCODE="1"
+uv run pytest tests/integration/test_opencode_live.py
+```
+
+Real-MCP integration tests exercise a deterministic local test server over
+stdio JSON-RPC (startup, capability/tool discovery, invocation, structured
+responses, invalid arguments, termination, timeouts). Live stdio-based
+`MCPClient` verification on Windows is pending due to an MCP SDK transport
+limitation in this development environment (documented in `docs/security.md`).
+
+## Architecture
+
+See `docs/architecture.md`. The project is modular: adapters, assertions,
+transports, and report formats can be added without changing the core.
+
+## Security
+
+See `docs/security.md`. Credentials are redacted, subprocesses use argument
+arrays (never shell strings), MCP subprocess servers require explicit
+authorization, and nothing is uploaded automatically.
+
+## Roadmap
+
+See `docs/roadmap.md`.
+
+## Contributing
+
+See `CONTRIBUTING.md`. Security policy: `SECURITY.md`. Code of conduct:
+`CODE_OF_CONDUCT.md`.
+
+## License
+
+MIT. See `LICENSE`.
