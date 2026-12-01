@@ -45,7 +45,7 @@ from ..security.execution import parse_ndjson_events
 RECORD_SERVER_NAME = "agent-interop-record-server"
 
 #: Default candidate model used for validation when no explicit model given.
-DEFAULT_CANDIDATE_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+DEFAULT_CANDIDATE_MODEL = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
 
 #: Environment variable for explicit model selection.
 MODEL_ENV_VAR = "INTEROP_OPENCODE_MODEL"
@@ -286,9 +286,10 @@ def _build_project_opencode_config(
             }
         },
         "policies": [
-            # Deny all MCP servers by default; only the record server below
-            # is explicitly allowed via project config merge precedence.
-            {"action": "mcp.server.use", "resource": "*", "effect": "deny"},
+            # Deny all MCP servers by default; explicitly allow only the
+            # record test server. Order matters: last matching statement wins.
+            {"action": "mcp.use", "resource": "*", "effect": "deny"},
+            {"action": "mcp.use", "resource": RECORD_SERVER_NAME, "effect": "allow"},
         ],
     }
 

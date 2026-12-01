@@ -244,15 +244,15 @@ class TestExplicitModelSelection:
 
     def test_require_explicit_model_from_argument(self):
         """Model argument is returned as-is when provided."""
-        result = _require_explicit_model("nvidia/nemotron-3.5-super-vl-120b-a12b")
-        assert result == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        result = _require_explicit_model("nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b")
+        assert result == "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
 
     def test_require_explicit_model_from_env(self):
         """INTEROP_OPENCODE_MODEL env var is used when no argument given."""
-        os.environ[MODEL_ENV_VAR] = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        os.environ[MODEL_ENV_VAR] = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
         try:
             result = _require_explicit_model()
-            assert result == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+            assert result == "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
         finally:
             del os.environ[MODEL_ENV_VAR]
 
@@ -427,7 +427,9 @@ class TestProjectLevelConfig:
         tmp = Path(tempfile.mkdtemp())
         try:
             harness = MCPIntegrationHarness(temp_project=tmp)
-            config_path = harness.write_project_config("nvidia/nemotron-3.5-super-vl-120b-a12b")
+            config_path = harness.write_project_config(
+                "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+            )
             assert config_path.exists()
             assert config_path.name == "opencode.jsonc"
             config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -440,13 +442,19 @@ class TestProjectLevelConfig:
             # Policies should deny all other MCP servers
             assert "policies" in config
             assert any(
-                p.get("action") == "mcp.server.use"
+                p.get("action") == "mcp.use"
                 and p.get("resource") == "*"
                 and p.get("effect") == "deny"
                 for p in config["policies"]
             )
+            assert any(
+                p.get("action") == "mcp.use"
+                and p.get("resource") == RECORD_SERVER_NAME
+                and p.get("effect") == "allow"
+                for p in config["policies"]
+            )
             # Model should be explicitly set
-            assert config["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+            assert config["model"] == "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -473,7 +481,9 @@ class TestConfigIsolation:
     def test_build_project_config_only_record_server(self):
         """Project config defines only the record server, not global servers."""
         cmd = [sys.executable, "test_server.py"]
-        config = _build_project_opencode_config(cmd, model="nvidia/nemotron-3.5-super-vl-120b-a12b")
+        config = _build_project_opencode_config(
+            cmd, model="nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+        )
         servers = config["mcp"]["servers"]
         assert RECORD_SERVER_NAME in servers
         # Global servers must NOT be in project config
@@ -495,15 +505,21 @@ class TestConfigIsolation:
     def test_build_project_config_has_deny_policy(self):
         """Project config includes a deny-all MCP policy."""
         cmd = [sys.executable, "test_server.py"]
-        config = _build_project_opencode_config(cmd, model="nvidia/nemotron-3.5-super-vl-120b-a12b")
+        config = _build_project_opencode_config(
+            cmd, model="nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+        )
         policies = config.get("policies", [])
         deny_all = any(
-            p.get("action") == "mcp.server.use"
-            and p.get("resource") == "*"
-            and p.get("effect") == "deny"
+            p.get("action") == "mcp.use" and p.get("resource") == "*" and p.get("effect") == "deny"
             for p in policies
         )
         assert deny_all, "Project config must deny all MCP servers by default"
+        assert any(
+            p.get("action") == "mcp.use"
+            and p.get("resource") == RECORD_SERVER_NAME
+            and p.get("effect") == "allow"
+            for p in policies
+        ), "Project config must allow record server"
 
     def test_build_project_config_requires_model(self):
         """_build_project_opencode_config raises ValueError for empty model."""
@@ -528,7 +544,7 @@ class TestProviderVerification:
     def test_verify_provider_and_credentials_format(self):
         """verify_provider_and_credentials returns expected fields."""
         # Test with a model that has a provider prefix
-        result = verify_provider_and_credentials("nvidia/nemotron-3.5-super-vl-120b-a12b")
+        result = verify_provider_and_credentials("nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b")
         assert "model" in result
         assert "provider" in result
         assert "provider_has_credentials" in result
@@ -551,11 +567,11 @@ class TestProviderVerification:
         try:
             config_path = tmp / "opencode.jsonc"
             config_path.write_text(
-                json.dumps({"model": "nvidia/nemotron-3.5-super-vl-120b-a12b"}),
+                json.dumps({"model": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"}),
                 encoding="utf-8",
             )
             result = verify_effective_config_selects_model(
-                config_path, "nvidia/nemotron-3.5-super-vl-120b-a12b"
+                config_path, "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
             )
             assert result["config_selects_intended_model"] is True
         finally:
@@ -571,7 +587,7 @@ class TestProviderVerification:
                 encoding="utf-8",
             )
             result = verify_effective_config_selects_model(
-                config_path, "nvidia/nemotron-3.5-super-vl-120b-a12b"
+                config_path, "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
             )
             assert result["config_selects_intended_model"] is False
         finally:
