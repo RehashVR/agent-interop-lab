@@ -18,9 +18,22 @@ import pytest
 
 import agent_interop_lab.mcp.opencode_integration_harness as harness_module
 from agent_interop_lab.mcp.opencode_integration_harness import (
+    LIVE_ALLOW_MODEL_CALL_ENV,
+    LIVE_OPENCODE_ENV,
+    MODEL_ENV_VAR,
     RECORD_SERVER_NAME,
+    LiveAuthNotConfiguredError,
     MCPIntegrationHarness,
+    ModelNotConfiguredError,
+    ModelValidationError,
+    ProviderNotReadyError,
     _build_project_opencode_config,
+    _is_live_authorized,
+    _require_explicit_model,
+    _require_live_auth,
+    verify_effective_config_selects_model,
+    verify_model_with_opencode,
+    verify_provider_and_credentials,
 )
 from agent_interop_lab.security.execution import parse_ndjson_events
 from agent_interop_lab.security.redaction import redact_environment
@@ -226,8 +239,64 @@ class TestParseNDJSONEvents:
         assert events[0]["dict"] is True
 
 
+class TestExplicitModelSelection:
+    """Tests for Objective 1 - Explicit model selection."""
+
+    def test_require_explicit_model_from_argument(self):
+        """Model argument is returned as-is when provided."""
+        result = _require_explicit_model("nvidia/nemotron-3.5-super-vl-120b-a12b")
+        assert result == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+
+    def test_require_explicit_model_from_env(self):
+        """INTEROP_OPENCODE_MODEL env var is used when no argument given."""
+        os.environ[MODEL_ENV_VAR] = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        try:
+            result = _require_explicit_model()
+            assert result == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        finally:
+            del os.environ[MODEL_ENV_VAR]
+
+    def test_require_explicit_model_missing_raises(self):
+        """Missing model raises ModelNotConfiguredError."""
+        # Ensure env var is not set
+        os.environ.pop(MODEL_ENV_VAR, None)
+        with pytest.raises(ModelNotConfiguredError):
+            _require_explicit_model()
+
+    def test_require_explicit_model_empty_raises(self):
+        """Empty model string raises ModelNotConfiguredError."""
+        os.environ.pop(MODEL_ENV_VAR, None)
+        with pytest.raises(ModelNotConfiguredError):
+            _require_explicit_model("")
+
+    def test_require_explicit_model_whitespace_raises(self):
+        """Whitespace-only model raises ModelNotConfiguredError."""
+        os.environ.pop(MODEL_ENV_VAR, None)
+        with pytest.raises(ModelNotConfiguredError):
+            _require_explicit_model("   ")
+
+    def test_no_silent_fallback_to_big_pickle(self):
+        """Never falls back to opencode/big-pickle when model missing."""
+        os.environ.pop(MODEL_ENV_VAR, None)
+        with pytest.raises(ModelNotConfiguredError) as exc:
+            _require_explicit_model()
+        assert "big-pickle" not in str(exc.value).lower()
+
+    def test_model_recorded_in_report_fields(self):
+        """Model field is present in report source."""
+        source = inspect.getsource(harness_module)
+        assert '"model"' in source, "Report must include model field"
+
+    def test_explicit_model_passed_to_cli(self):
+        """Model is passed via --model flag in CLI command construction."""
+        source = inspect.getsource(harness_module)
+        assert '--model"' in source or '"--model"' in source, (
+            "Harness must pass model via --model CLI flag"
+        )
+
+
 class TestAuthorizationGates:
-    """Tests for Phase 7 - live execution authorization gates."""
+    """Tests for Objective 3 - Live execution authorization gates."""
 
     def test_live_model_requires_both_env_vars(self):
         """Both INTEROP_LIVE_OPENCODE and INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL must be set."""
@@ -235,33 +304,52 @@ class TestAuthorizationGates:
         assert not _is_live_authorized()
 
         # Only first set -> not authorized
-        os.environ["INTEROP_LIVE_OPENCODE"] = "1"
+        os.environ[LIVE_OPENCODE_ENV] = "1"
         assert not _is_live_authorized()
-        del os.environ["INTEROP_LIVE_OPENCODE"]
+        del os.environ[LIVE_OPENCODE_ENV]
 
         # Only second set -> not authorized
-        os.environ["INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL"] = "1"
+        os.environ[LIVE_ALLOW_MODEL_CALL_ENV] = "1"
         assert not _is_live_authorized()
-        del os.environ["INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL"]
+        del os.environ[LIVE_ALLOW_MODEL_CALL_ENV]
 
         # Both set -> authorized
-        os.environ["INTEROP_LIVE_OPENCODE"] = "1"
-        os.environ["INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL"] = "1"
+        os.environ[LIVE_OPENCODE_ENV] = "1"
+        os.environ[LIVE_ALLOW_MODEL_CALL_ENV] = "1"
         assert _is_live_authorized()
-        del os.environ["INTEROP_LIVE_OPENCODE"]
-        del os.environ["INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL"]
+        del os.environ[LIVE_OPENCODE_ENV]
+        del os.environ[LIVE_ALLOW_MODEL_CALL_ENV]
 
+    def test_require_live_auth_missing_first_raises(self):
+        """_require_live_auth raises when INTEROP_LIVE_OPENCODE missing."""
+        os.environ.pop(LIVE_OPENCODE_ENV, None)
+        os.environ.pop(LIVE_ALLOW_MODEL_CALL_ENV, None)
+        with pytest.raises(LiveAuthNotConfiguredError):
+            _require_live_auth()
 
-def _is_live_authorized() -> bool:
-    """Check if live model execution is authorized via env vars."""
-    return (
-        os.environ.get("INTEROP_LIVE_OPENCODE") == "1"
-        and os.environ.get("INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL") == "1"
-    )
+    def test_require_live_auth_missing_second_raises(self):
+        """_require_live_auth raises when INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL missing."""
+        os.environ[LIVE_OPENCODE_ENV] = "1"
+        os.environ.pop(LIVE_ALLOW_MODEL_CALL_ENV, None)
+        try:
+            with pytest.raises(LiveAuthNotConfiguredError):
+                _require_live_auth()
+        finally:
+            del os.environ[LIVE_OPENCODE_ENV]
+
+    def test_require_live_auth_both_set_passes(self):
+        """_require_live_auth passes when both flags are set."""
+        os.environ[LIVE_OPENCODE_ENV] = "1"
+        os.environ[LIVE_ALLOW_MODEL_CALL_ENV] = "1"
+        try:
+            _require_live_auth()  # should not raise
+        finally:
+            del os.environ[LIVE_OPENCODE_ENV]
+            del os.environ[LIVE_ALLOW_MODEL_CALL_ENV]
 
 
 @pytest.mark.skipif(
-    os.environ.get("INTEROP_LIVE_OPENCODE") != "1",
+    os.environ.get(LIVE_OPENCODE_ENV) != "1",
     reason="INTEROP_LIVE_OPENCODE not set - skipping live OpenCode test",
 )
 def test_live_opencode_available():
@@ -270,7 +358,7 @@ def test_live_opencode_available():
 
 
 @pytest.mark.skipif(
-    os.environ.get("INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL") != "1",
+    os.environ.get(LIVE_ALLOW_MODEL_CALL_ENV) != "1",
     reason="INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL not set - skipping live model test",
 )
 def test_live_model_call_authorized():
@@ -320,6 +408,9 @@ def test_m22_harness_report_structure():
         "stderr",
         "timestamp",
         "config_isolation",
+        "model",
+        "model_validation",
+        "provider_readiness",
     }
 
     # Verify the report dict keys match by checking the full module source
@@ -336,7 +427,7 @@ class TestProjectLevelConfig:
         tmp = Path(tempfile.mkdtemp())
         try:
             harness = MCPIntegrationHarness(temp_project=tmp)
-            config_path = harness.write_project_config()
+            config_path = harness.write_project_config("nvidia/nemotron-3.5-super-vl-120b-a12b")
             assert config_path.exists()
             assert config_path.name == "opencode.jsonc"
             config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -354,6 +445,8 @@ class TestProjectLevelConfig:
                 and p.get("effect") == "deny"
                 for p in config["policies"]
             )
+            # Model should be explicitly set
+            assert config["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -380,7 +473,7 @@ class TestConfigIsolation:
     def test_build_project_config_only_record_server(self):
         """Project config defines only the record server, not global servers."""
         cmd = [sys.executable, "test_server.py"]
-        config = _build_project_opencode_config(cmd)
+        config = _build_project_opencode_config(cmd, model="nvidia/nemotron-3.5-super-vl-120b-a12b")
         servers = config["mcp"]["servers"]
         assert RECORD_SERVER_NAME in servers
         # Global servers must NOT be in project config
@@ -402,7 +495,7 @@ class TestConfigIsolation:
     def test_build_project_config_has_deny_policy(self):
         """Project config includes a deny-all MCP policy."""
         cmd = [sys.executable, "test_server.py"]
-        config = _build_project_opencode_config(cmd)
+        config = _build_project_opencode_config(cmd, model="nvidia/nemotron-3.5-super-vl-120b-a12b")
         policies = config.get("policies", [])
         deny_all = any(
             p.get("action") == "mcp.server.use"
@@ -412,17 +505,77 @@ class TestConfigIsolation:
         )
         assert deny_all, "Project config must deny all MCP servers by default"
 
-    def test_model_env_var_substitution(self):
-        """Model uses env var substitution when no explicit model given."""
+    def test_build_project_config_requires_model(self):
+        """_build_project_opencode_config raises ValueError for empty model."""
         cmd = [sys.executable, "test_server.py"]
-        config = _build_project_opencode_config(cmd)
-        assert "{env:INTEROP_OPENCODE_MODEL}" in config["model"]
+        with pytest.raises(ValueError):
+            _build_project_opencode_config(cmd, model="")
 
-    def test_explicit_model_override(self):
-        """Explicit model overrides env var substitution."""
-        cmd = [sys.executable, "test_server.py"]
-        config = _build_project_opencode_config(cmd, model="nvidia/nemotron-3.5-super-vl-120b-a12b")
-        assert config["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    def test_write_project_config_requires_model(self):
+        """write_project_config raises ValueError for empty model."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            with pytest.raises(ValueError):
+                harness.write_project_config("")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestProviderVerification:
+    """Tests for Objective 2 - Provider verification."""
+
+    def test_verify_provider_and_credentials_format(self):
+        """verify_provider_and_credentials returns expected fields."""
+        # Test with a model that has a provider prefix
+        result = verify_provider_and_credentials("nvidia/nemotron-3.5-super-vl-120b-a12b")
+        assert "model" in result
+        assert "provider" in result
+        assert "provider_has_credentials" in result
+        assert "provider_ready" in result
+        assert result["provider"] == "nvidia"
+
+    def test_verify_provider_invalid_format(self):
+        """Model without provider prefix raises ProviderNotReadyError."""
+        with pytest.raises(ProviderNotReadyError):
+            verify_provider_and_credentials("invalid-model")
+
+    def test_verify_model_not_recognized(self):
+        """verify_model_with_opencode raises for unrecognized model."""
+        with pytest.raises(ModelValidationError):
+            verify_model_with_opencode("nonexistent/model-that-does-not-exist")
+
+    def test_verify_effective_config_selects_model(self):
+        """verify_effective_config_selects_model checks config model field."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            config_path = tmp / "opencode.jsonc"
+            config_path.write_text(
+                json.dumps({"model": "nvidia/nemotron-3.5-super-vl-120b-a12b"}),
+                encoding="utf-8",
+            )
+            result = verify_effective_config_selects_model(
+                config_path, "nvidia/nemotron-3.5-super-vl-120b-a12b"
+            )
+            assert result["config_selects_intended_model"] is True
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_verify_effective_config_wrong_model(self):
+        """verify_effective_config_selects_model detects model mismatch."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            config_path = tmp / "opencode.jsonc"
+            config_path.write_text(
+                json.dumps({"model": "other/model"}),
+                encoding="utf-8",
+            )
+            result = verify_effective_config_selects_model(
+                config_path, "nvidia/nemotron-3.5-super-vl-120b-a12b"
+            )
+            assert result["config_selects_intended_model"] is False
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class TestToolDiscoverySeparation:

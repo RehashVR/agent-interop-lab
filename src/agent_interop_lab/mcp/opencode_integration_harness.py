@@ -13,8 +13,14 @@ Configuration isolation:
 - It defines only the MCP record test server (not the global MCP servers).
 - Policies deny use of all other MCP servers, so globally configured servers
   (e.g. roblox-studio, playwright, github) cannot be reached by the agent.
-- The model is selected via ``INTEROP_OPENCODE_MODEL`` env var or a safe
-  default; no paid provider is chosen automatically.
+- The model MUST be explicitly provided via ``model`` parameter or the
+  ``INTEROP_OPENCODE_MODEL`` environment variable. No silent fallback to
+  ``opencode/big-pickle`` ever occurs.
+
+Live execution authorization:
+- Both ``INTEROP_OPENCODE_MODEL=1`` AND
+  ``INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1`` must be set before any model
+  request is made. The harness enforces this in :func:`_require_live_auth`.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,6 +44,214 @@ from ..security.execution import parse_ndjson_events
 #: MCP server name used for the record test server in project config.
 RECORD_SERVER_NAME = "agent-interop-record-server"
 
+#: Default candidate model used for validation when no explicit model given.
+DEFAULT_CANDIDATE_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+
+#: Environment variable for explicit model selection.
+MODEL_ENV_VAR = "INTEROP_OPENCODE_MODEL"
+
+#: First authorization gate.
+LIVE_OPENCODE_ENV = "INTEROP_LIVE_OPENCODE"
+
+#: Second authorization gate.
+LIVE_ALLOW_MODEL_CALL_ENV = "INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL"
+
+
+class ModelNotConfiguredError(RuntimeError):
+    """Raised when no explicit model is configured for live execution."""
+
+
+class LiveAuthNotConfiguredError(RuntimeError):
+    """Raised when live execution authorization is missing."""
+
+
+class ModelValidationError(RuntimeError):
+    """Raised when the selected model is not recognized by OpenCode."""
+
+
+class ProviderNotReadyError(RuntimeError):
+    """Raised when the model provider is not ready for execution."""
+
+
+def _require_explicit_model(model: str | None = None) -> str:
+    """Validate and return the explicit model name.
+
+    Priority:
+      1. The ``model`` argument if provided.
+      2. The ``INTEROP_OPENCODE_MODEL`` environment variable.
+
+    Raises :class:`ModelNotConfiguredError` if neither is set or if the value
+    is empty/whitespace. Never falls back to a global default.
+    """
+    if model and model.strip():
+        return model.strip()
+
+    env_model = os.environ.get(MODEL_ENV_VAR, "").strip()
+    if env_model:
+        return env_model
+
+    raise ModelNotConfiguredError(
+        f"Model must be explicitly configured. Set the {MODEL_ENV_VAR} "
+        f"environment variable or pass the model argument. "
+        f"Candidate: {DEFAULT_CANDIDATE_MODEL}. "
+        f"No silent fallback to any global default is performed."
+    )
+
+
+def _require_live_auth() -> None:
+    """Require both live execution authorization flags.
+
+    Raises :class:`LiveAuthNotConfiguredError` if either flag is missing.
+    """
+    first = os.environ.get(LIVE_OPENCODE_ENV) == "1"
+    second = os.environ.get(LIVE_ALLOW_MODEL_CALL_ENV) == "1"
+    if not first:
+        raise LiveAuthNotConfiguredError(
+            f"Missing {LIVE_OPENCODE_ENV}=1. Live model execution requires "
+            f"both {LIVE_OPENCODE_ENV}=1 and "
+            f"{LIVE_ALLOW_MODEL_CALL_ENV}=1."
+        )
+    if not second:
+        raise LiveAuthNotConfiguredError(
+            f"Missing {LIVE_ALLOW_MODEL_CALL_ENV}=1. Live model execution "
+            f"requires both {LIVE_OPENCODE_ENV}=1 and "
+            f"{LIVE_ALLOW_MODEL_CALL_ENV}=1."
+        )
+
+
+def _is_live_authorized() -> bool:
+    """Return True only when both live authorization flags are set."""
+    return (
+        os.environ.get(LIVE_OPENCODE_ENV) == "1"
+        and os.environ.get(LIVE_ALLOW_MODEL_CALL_ENV) == "1"
+    )
+
+
+def verify_model_with_opencode(model: str) -> dict[str, Any]:
+    """Verify that the selected model is recognized by OpenCode.
+
+    Runs ``opencode models`` and checks that the model appears in the output.
+    Returns a dict with validation results. Never prints credentials.
+
+    Raises :class:`ModelValidationError` if the model is not found.
+    """
+    try:
+        proc = subprocess.run(
+            ["opencode", "models"],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=30,
+        )
+    except FileNotFoundError:
+        raise ModelValidationError("OpenCode CLI not found on PATH") from None
+
+    if proc.returncode != 0:
+        raise ModelValidationError(f"opencode models failed with exit code {proc.returncode}")
+
+    output = proc.stdout
+    model_found = any(
+        line.strip() == model or line.strip().startswith(model + " ")
+        for line in output.splitlines()
+    )
+    if not model_found:
+        raise ModelValidationError(
+            f"Model {model!r} not recognized by OpenCode. "
+            f"Available models can be listed with 'opencode models'."
+        )
+
+    return {
+        "model": model,
+        "recognized": True,
+        "source": "opencode models output",
+    }
+
+
+def verify_provider_and_credentials(model: str) -> dict[str, Any]:
+    """Verify the provider for the model is available and has credentials.
+
+    Parses the provider from ``provider/model`` format and checks:
+    - The provider prefix is recognized by OpenCode.
+    - Provider credentials exist in the auth store (via ``opencode auth list``).
+
+    Returns a dict with provider readiness results. Never prints credentials.
+    """
+    if "/" not in model:
+        raise ProviderNotReadyError(f"Model {model!r} is not in provider/model format.")
+
+    provider = model.split("/", 1)[0]
+
+    # Check credentials via opencode auth list (does not print secrets)
+    opencode_path = shutil.which("opencode")
+    if opencode_path is None:
+        return {
+            "model": model,
+            "provider": provider,
+            "provider_has_credentials": False,
+            "provider_ready": False,
+            "error": "OpenCode CLI not found on PATH",
+        }
+
+    try:
+        proc = subprocess.run(
+            [opencode_path, "auth", "list"],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=15,
+        )
+    except (FileNotFoundError, OSError):
+        return {
+            "model": model,
+            "provider": provider,
+            "provider_has_credentials": False,
+            "provider_ready": False,
+            "error": "OpenCode auth list failed",
+        }
+
+    if proc.returncode != 0:
+        return {
+            "model": model,
+            "provider": provider,
+            "provider_has_credentials": False,
+            "provider_ready": False,
+            "error": f"opencode auth list failed with exit code {proc.returncode}",
+        }
+
+    auth_output = proc.stdout
+    # Check if the provider appears in the auth list (credentials available)
+    provider_has_credentials = provider.lower() in auth_output.lower()
+
+    return {
+        "model": model,
+        "provider": provider,
+        "provider_has_credentials": provider_has_credentials,
+        "provider_ready": provider_has_credentials,
+    }
+
+
+def verify_effective_config_selects_model(config_path: Path, model: str) -> dict[str, Any]:
+    """Verify the project config selects the intended model.
+
+    Reads the project opencode.jsonc and confirms the ``model`` field matches
+    the intended model. Does not touch global config.
+    """
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {
+            "config_path": str(config_path),
+            "config_selects_intended_model": False,
+            "error": f"Cannot read config: {exc}",
+        }
+
+    config_model = config.get("model")
+    return {
+        "config_path": str(config_path),
+        "config_model": config_model,
+        "config_selects_intended_model": config_model == model,
+    }
+
 
 def _build_project_opencode_config(
     server_command: list[str],
@@ -47,11 +262,16 @@ def _build_project_opencode_config(
     The config defines only the MCP record test server and uses policies to
     deny all other MCP servers, providing genuine isolation from globally
     configured servers (roblox-studio, playwright, github, etc.).
+
+    The model must be explicitly provided; no env-var substitution or
+    fallback is used here because the caller has already validated the model.
     """
-    model_value = model or "{env:INTEROP_OPENCODE_MODEL}"
+    if not model or not model.strip():
+        raise ValueError("model must be a non-empty string")
+
     return {
         "$schema": "https://opencode.ai/config.json",
-        "model": model_value,
+        "model": model.strip(),
         "mcp": {
             "servers": {
                 RECORD_SERVER_NAME: {
@@ -82,6 +302,9 @@ class MCPIntegrationHarness:
 
     Configuration isolation is provided by a project-level opencode.jsonc
     that scopes MCP server access to the record test server only.
+
+    Live execution requires explicit model configuration and both
+    authorization flags; neither is optional.
     """
 
     _id_counter: int = 0
@@ -183,15 +406,24 @@ class MCPIntegrationHarness:
 
         return verification
 
-    def write_project_config(self, model: str | None = None) -> Path:
+    def write_project_config(self, model: str) -> Path:
         """Write a project-level opencode.jsonc into the temp project.
 
-        Returns the path to the written config file. Does not touch any
-        global or user configuration.
+        Args:
+            model: Explicit model name. Must be non-empty.
+
+        Returns:
+            Path to the written config file.
+
+        Raises:
+            ValueError: If model is empty or None.
         """
+        if not model or not model.strip():
+            raise ValueError("model must be a non-empty string")
+
         self.temp_project.mkdir(parents=True, exist_ok=True)
         server_command = [sys.executable, str(self.server_script)]
-        config = _build_project_opencode_config(server_command, model=model)
+        config = _build_project_opencode_config(server_command, model=model.strip())
         config_path = self.temp_project / "opencode.jsonc"
         config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
         return config_path
@@ -338,6 +570,9 @@ class _ReportData:
     tool_calls_found: list[dict[str, Any]]
     verification: dict[str, Any]
     isolation: dict[str, Any]
+    model: str
+    model_validation: dict[str, Any]
+    provider_readiness: dict[str, Any]
 
 
 def _build_report(data: _ReportData) -> dict[str, Any]:
@@ -363,6 +598,10 @@ def _build_report(data: _ReportData) -> dict[str, Any]:
         "raw_stdout": data.raw_stdout,
         "stderr": data.raw_stderr,
         "config_isolation": data.isolation,
+        # Model and provider information:
+        "model": data.model,
+        "model_validation": data.model_validation,
+        "provider_readiness": data.provider_readiness,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
 
@@ -378,7 +617,25 @@ async def run_m22_integration_harness(
     Creates a temporary project, starts the MCP test server, launches
     an actual OpenCode CLI session with the given task, and performs
     independent verification of the side effects.
+
+    Requires explicit model configuration (via ``model`` argument or
+    ``INTEROP_OPENCODE_MODEL`` env var). Never falls back to a global default.
+
+    Live model execution additionally requires both
+    ``INTEROP_LIVE_OPENCODE=1`` and ``INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1``.
     """
+    # --- Step 1: Validate explicit model ---
+    resolved_model = _require_explicit_model(model)
+
+    # --- Step 2: Require live authorization before any model work ---
+    _require_live_auth()
+
+    # --- Step 3: Validate model with OpenCode ---
+    model_validation = verify_model_with_opencode(resolved_model)
+
+    # --- Step 4: Verify provider and credentials ---
+    provider_readiness = verify_provider_and_credentials(resolved_model)
+
     harness = MCPIntegrationHarness()
 
     # Create temp project directory
@@ -393,8 +650,11 @@ async def run_m22_integration_harness(
 
     # Write project-level OpenCode config for configuration isolation.
     # This scopes MCP access to the record test server only and does not
-    # modify any global or user configuration.
-    harness.write_project_config(model=model)
+    # modify any global or user configuration. The model is explicitly set.
+    harness.write_project_config(model=resolved_model)
+
+    config_path = harness.temp_project / "opencode.jsonc"
+    verify_effective_config_selects_model(config_path, resolved_model)
 
     # Spawn the MCP test server
     harness.mcp_proc = subprocess.Popen(
@@ -418,16 +678,17 @@ async def run_m22_integration_harness(
             server_tool_names = [t.name for t in info.tools]
 
             # --- Run the actual OpenCode CLI session ---
+            # The model is ALWAYS passed explicitly via --model.
             cmd = [
                 "opencode",
                 "run",
                 "--format",
                 "json",
+                "--model",
+                resolved_model,
                 "--prompt",
                 task,
             ]
-            if model:
-                cmd.extend(["--model", model])
             if auto_approve:
                 cmd.append("--auto")
 
@@ -459,6 +720,9 @@ async def run_m22_integration_harness(
                     tool_calls_found=tool_calls_found,
                     verification=verification,
                     isolation=isolation,
+                    model=resolved_model,
+                    model_validation=model_validation,
+                    provider_readiness=provider_readiness,
                 )
             )
     finally:
