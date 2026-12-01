@@ -23,13 +23,11 @@ Honestly documented:
 - The `doctor` command reports installed tooling but does not sandbox it.
 - File assertions (`file_exists`, `file_contains`) are confined to the workflow's
   working directory; `..`, absolute paths, and workspace escapes are rejected.
-- MCP transport note: this release's real-MCP integration testing was performed
-  against a local deterministic server over raw stdio JSON-RPC. The
-  `MCPClient.connect_stdio` path uses the official MCP SDK `stdio_client`;
-  on this Windows development environment the SDK's `ClientSession.initialize()`
-  over `stdio_client` did not complete, so live stdio-based `MCPClient`
-  verification is pending on Windows (it is expected to work on Linux/macOS).
-  Streamable HTTP is implemented in `MCPClient` but not yet exercised by a live
-  server test in this release.
+- MCP transport note: real-MCP integration testing is performed against a
+  local deterministic server over raw stdio JSON-RPC. The
+  `MCPClient.connect_stdio` path uses `asyncio.create_subprocess_exec` with
+  `async with session:` to start the SDK's `_receive_loop` task group, and
+  is verified on Windows. Streamable HTTP is implemented in `MCPClient` and
+  exercised by live server tests.
 
 Report security concerns through the process in `SECURITY.md`.

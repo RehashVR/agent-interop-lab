@@ -24,6 +24,7 @@ formats can be added without modifying the core application.
 | `adapters/opencode.py` | `OpenCodeAdapter` — drives the OpenCode CLI (`opencode run --format json`). Parses newline-delimited JSON (NDJSON) event streams, never assumes one JSON document, skips malformed events. |
 | `mcp/client.py` | MCP client: STDIO + Streamable HTTP, capability inspection, tool discovery |
 | `mcp/inspector.py` | `mcp inspect` command with explicit authorization for subprocess servers |
+| `mcp/opencode_integration_harness.py` | M2.2 OpenCode MCP integration harness: temp project, MCP server lifecycle, OpenCode CLI session, independent verification |
 | `mcp/schemas.py` | MCP transport / capability schemas |
 | `benchmarking/metrics.py` | Metrics collection (completion, duration, tool calls, tokens, cost, failure category) |
 | `benchmarking/evaluator.py` | Failure classification and assertion pass-rate evaluation |
@@ -31,6 +32,7 @@ formats can be added without modifying the core application.
 | `reporting/json_report.py` | JSON report |
 | `reporting/markdown.py` | Markdown report |
 | `reporting/html.py` | Jinja2 HTML report |
+| `reporting/interop.py` | M2.2 interoperability report renderer and local storage |
 | `storage/local.py` | Local-first JSON storage under `.interop/runs/` |
 | `security/redaction.py` | Credential redaction |
 | `security/execution.py` | Safe subprocess execution (argument arrays, timeouts), credential redaction,
@@ -71,6 +73,23 @@ metrics, and errors. Raw prompts are not stored by default.
 
 `workflow.yaml` → validation → adapter selection → `runner.run()` →
 adapter execution → assertion evaluation → metrics → result storage → report.
+
+## M2.2 Real Agent Interoperability Data Flow
+
+1. `MCPIntegrationHarness` creates a temporary project directory.
+2. The MCP record test server is spawned as a stdio subprocess.
+3. `MCPClient.connect_stdio()` connects and discovers available MCP tools.
+4. `run_m22_integration_harness()` starts the real OpenCode CLI with a task
+   that requires MCP tool use.
+5. OpenCode independently discovers and invokes MCP tools.
+6. `parse_ndjson_events()` extracts observed tool calls from OpenCode output.
+7. `MCPIntegrationHarness.verify_record()` independently inspects the
+   persistent test store to confirm the side effect.
+8. `render_interop_report()` generates the PASS/FAIL report.
+9. `save_interop_report()` stores the report locally under `.interop/runs/`.
+
+The agent's textual claim is never treated as proof — only the persistent
+side effect in the test store counts.
 
 ## What this release intentionally does NOT include
 

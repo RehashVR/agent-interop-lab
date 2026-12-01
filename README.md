@@ -30,6 +30,11 @@ and stores reproducible results under `.interop/runs/`.
   integration tests exercise a deterministic local test server over stdio
   JSON-RPC (startup, discovery, invocation, structured responses, errors,
   termination, timeouts).
+- **M2.2 Real Agent Interoperability** — Deterministic MCP record test server
+  (create_test_record, get_test_record, get_execution_status), OpenCode MCP
+  integration harness, independent side-effect verification, interoperability
+  reporting, and two-part authorization gates for live model execution
+  (INTEROP_LIVE_OPENCODE=1 + INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1).
 - **YAML workflows** — versioned schema with five assertion types.
 - **Benchmarking** — task completion, assertion pass rate, duration, tool calls,
   token usage (only when provided), cost (only when data exists), failure
@@ -83,25 +88,25 @@ Windows, Linux, and macOS:
 
 | Check | Command | Result |
 |-------|---------|--------|
-| Unit + integration tests | `uv run pytest` | 64 passed, 1 skipped |
-| Coverage | `uv run pytest --cov=src/agent_interop_lab` | 75% overall |
+| Unit + integration tests | `uv run pytest` | 92 passed, 3 skipped |
+| Coverage | `uv run pytest --cov=src/agent_interop_lab` | 80% overall |
 | Lint | `uv run ruff check src tests` | Clean |
 | Format | `uv run ruff format --check src tests` | Clean |
 | Static types | `uv run mypy src --strict` | Clean |
 
-The single skipped test is the optional live OpenCode integration test; run it
-only when explicitly opted in:
+The 3 skipped tests are: 1 optional live OpenCode integration test and 2 live
+model authorization-gated tests. Run them only when explicitly opted in:
 
 ```powershell
 $env:INTEROP_LIVE_OPENCODE="1"
+$env:INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL="1"
 uv run pytest tests/integration/test_opencode_live.py
 ```
 
 Real-MCP integration tests exercise a deterministic local test server over
 stdio JSON-RPC (startup, capability/tool discovery, invocation, structured
-responses, invalid arguments, termination, timeouts). Live stdio-based
-`MCPClient` verification on Windows is pending due to an MCP SDK transport
-limitation in this development environment (documented in `docs/security.md`).
+responses, invalid arguments, termination, timeouts). The MCPClient STDIO fix
+(Windows `async with session:` pattern) is verified on this platform.
 
 ## Architecture
 

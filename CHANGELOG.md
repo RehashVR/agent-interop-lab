@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.2.1] — 2026-12-01 (M2.2 Real Agent Interoperability)
+
+### Added
+- Deterministic MCP record test server (`tests/mcp_server/test_mcp_record_server.py`)
+  with `create_test_record`, `get_test_record`, and `get_execution_status` tools.
+- OpenCode MCP integration harness (`src/agent_interop_lab/mcp/opencode_integration_harness.py`):
+  temp project, MCP server lifecycle, real OpenCode CLI session, independent side-effect
+  verification.
+- M2.2 interoperability report (`src/agent_interop_lab/reporting/interop.py`): PASS/FAIL
+  report with agent response, tool invocation, tool result, and independent verification.
+- Two-part live model authorization: `INTEROP_LIVE_OPENCODE=1` +
+  `INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1` (both required; never automatic).
+- Optional model selection via `INTEROP_OPENCODE_MODEL`.
+- Tests: 23 new integration tests (MCP record server, harness, verification,
+  authorization gates, credential redaction, project-level config, cleanup).
+
+### Changed
+- Test count: 69 → 92 passed (23 new, 3 skipped including 2 live model gates).
+- Coverage: 75% → 80% overall.
+- README: updated test counts, added M2.2 section.
+- docs/architecture.md: added M2.2 components and data flow.
+- docs/adapters.md: added OpenCode MCP integration harness documentation.
+- docs/security.md: MCP STDIO transport verified on Windows.
+- docs/quickstart.md: added M2.2 quickstart.
+- CHANGELOG: this entry.
+
 ## [0.2.0] — 2026-12-01 (M2 Integration Verification & Reliability)
 
 - OpenCodeAdapter now parses newline-delimited JSON (NDJSON) event streams
