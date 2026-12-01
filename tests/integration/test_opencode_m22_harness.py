@@ -10,14 +10,17 @@ import inspect
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
+import agent_interop_lab.mcp.opencode_integration_harness as harness_module
 from agent_interop_lab.mcp.opencode_integration_harness import (
+    RECORD_SERVER_NAME,
     MCPIntegrationHarness,
-    run_m22_integration_harness,
+    _build_project_opencode_config,
 )
 from agent_interop_lab.security.execution import parse_ndjson_events
 from agent_interop_lab.security.redaction import redact_environment
@@ -310,15 +313,17 @@ def test_m22_harness_report_structure():
         "independent_verification",
         "overall_status",
         "open_code_exit_code",
-        "tools_discovered",
+        "tools_discovered_by_agent",
+        "server_tools_available",
         "tool_calls_found",
         "raw_stdout",
         "stderr",
         "timestamp",
+        "config_isolation",
     }
 
-    # Verify the report dict keys match by checking the source
-    source = inspect.getsource(run_m22_integration_harness)
+    # Verify the report dict keys match by checking the full module source
+    source = inspect.getsource(harness_module)
     for field in required_fields:
         assert f'"{field}"' in source, f"Report missing field: {field}"
 
@@ -326,17 +331,125 @@ def test_m22_harness_report_structure():
 class TestProjectLevelConfig:
     """Test project-level OpenCode MCP configuration (Phase 3)."""
 
+    def test_project_config_creation(self):
+        """Harness writes a project-level opencode.jsonc without touching global config."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            config_path = harness.write_project_config()
+            assert config_path.exists()
+            assert config_path.name == "opencode.jsonc"
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            assert "$schema" in config
+            assert "mcp" in config
+            assert "servers" in config["mcp"]
+            assert RECORD_SERVER_NAME in config["mcp"]["servers"]
+            # Only the record server should be defined
+            assert len(config["mcp"]["servers"]) == 1
+            # Policies should deny all other MCP servers
+            assert "policies" in config
+            assert any(
+                p.get("action") == "mcp.server.use"
+                and p.get("resource") == "*"
+                and p.get("effect") == "deny"
+                for p in config["policies"]
+            )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_project_config_not_global(self):
         """Verify we use project-level, not global, OpenCode config."""
-        # The harness uses cwd parameter to run OpenCode in a temp project
-        # directory, not modifying global config. This is verified by
-        # inspecting the run_m22_integration_harness source.
-        source = inspect.getsource(run_m22_integration_harness)
+        source = inspect.getsource(harness_module)
         assert "cwd=" in source, "Harness should use cwd for project isolation"
 
     def test_no_global_config_modification(self):
         """Verify we don't read or write the user's global opencode.json."""
-        source = inspect.getsource(run_m22_integration_harness)
+        source = inspect.getsource(harness_module)
         # Should not reference global opencode config paths
         assert "~/.config/opencode" not in source
         assert "~/.opencode" not in source
+
+
+class TestConfigIsolation:
+    """Tests for Objective 1 - Configuration isolation."""
+
+    def test_record_server_constant(self):
+        """Record server name constant is defined."""
+        assert RECORD_SERVER_NAME == "agent-interop-record-server"
+
+    def test_build_project_config_only_record_server(self):
+        """Project config defines only the record server, not global servers."""
+        cmd = [sys.executable, "test_server.py"]
+        config = _build_project_opencode_config(cmd)
+        servers = config["mcp"]["servers"]
+        assert RECORD_SERVER_NAME in servers
+        # Global servers must NOT be in project config
+        for global_server in [
+            "roblox-studio",
+            "playwright",
+            "pyfluent",
+            "aeromcp-engineering",
+            "cadquery",
+            "solidworks",
+            "github",
+            "context7",
+            "gh_grep",
+        ]:
+            assert global_server not in servers, (
+                f"Global server {global_server} leaked into project config"
+            )
+
+    def test_build_project_config_has_deny_policy(self):
+        """Project config includes a deny-all MCP policy."""
+        cmd = [sys.executable, "test_server.py"]
+        config = _build_project_opencode_config(cmd)
+        policies = config.get("policies", [])
+        deny_all = any(
+            p.get("action") == "mcp.server.use"
+            and p.get("resource") == "*"
+            and p.get("effect") == "deny"
+            for p in policies
+        )
+        assert deny_all, "Project config must deny all MCP servers by default"
+
+    def test_model_env_var_substitution(self):
+        """Model uses env var substitution when no explicit model given."""
+        cmd = [sys.executable, "test_server.py"]
+        config = _build_project_opencode_config(cmd)
+        assert "{env:INTEROP_OPENCODE_MODEL}" in config["model"]
+
+    def test_explicit_model_override(self):
+        """Explicit model overrides env var substitution."""
+        cmd = [sys.executable, "test_server.py"]
+        config = _build_project_opencode_config(cmd, model="nvidia/nemotron-3.5-super-vl-120b-a12b")
+        assert config["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+
+
+class TestToolDiscoverySeparation:
+    """Tests for Objective 3 - Separating server discovery from agent discovery."""
+
+    def test_server_tools_vs_agent_tools_are_separate_fields(self):
+        """Report distinguishes server capability discovery from agent tool discovery."""
+        source = inspect.getsource(harness_module)
+        assert '"server_tools_available"' in source, (
+            "Report must include server_tools_available (server capability discovery)"
+        )
+        assert '"tool_calls_found"' in source, (
+            "Report must include tool_calls_found (actual agent tool discovery)"
+        )
+        assert '"tools_discovered_by_agent"' in source, (
+            "Report must include tools_discovered_by_agent (agent-discovered tools)"
+        )
+
+    def test_inspect_is_not_agent_discovery(self):
+        """MCPClient.inspect() is used for server capability, not agent discovery."""
+        source = inspect.getsource(harness_module)
+        assert "client.inspect()" in source, (
+            "Harness must call client.inspect() for server capability discovery"
+        )
+        assert "server_tool_names" in source, (
+            "Server tool names must be stored separately from agent tool calls"
+        )
+        assert "parse_ndjson_events" in source, (
+            "Agent tool calls must come from NDJSON event parsing"
+        )

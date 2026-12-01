@@ -309,8 +309,13 @@ async def test_stdio_server_termination():
 
 
 def _find_free_port() -> int:
-    """Find an unused TCP port on localhost."""
+    """Find an unused TCP port on localhost.
+
+    Sets SO_REUSEADDR so the port can be reused immediately after a previous
+    process releases it, reducing port-conflict flakiness on Windows.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 
@@ -333,7 +338,10 @@ def _run_streamable_http_server(port: int, stop_event: threading.Event) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
-        time.sleep(0.5)
+        # On Windows, killing a process does not always release its TCP port
+        # immediately. Give the OS time to close the socket before the next
+        # test tries to bind to the same port range.
+        time.sleep(2.0)
 
 
 async def _wait_for_http_server(port: int, timeout: float = 10.0) -> str:
