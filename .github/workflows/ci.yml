@@ -31,7 +31,7 @@ jobs:
           version: "0.11.29"
           python-version: ${{ matrix.python-version }}
       - name: Sync dependencies
-        run: uv sync --locked --all-groups
+        run: uv sync --locked --all-groups --extra dev
       - name: Run ruff lint
         run: uv run ruff check src/ tests/
       - name: Run ruff format check
@@ -53,7 +53,7 @@ jobs:
           version: "0.11.29"
           python-version: ${{ matrix.python-version }}
       - name: Sync dependencies
-        run: uv sync --locked --all-groups
+        run: uv sync --locked --all-groups --extra dev
       - name: Run test suite with coverage
         run: uv run pytest --cov=src/agent_interop_lab --cov-report=term --cov-report=xml --junitxml=junit.xml
       - name: Upload test results
@@ -87,7 +87,7 @@ jobs:
           version: "0.11.29"
           python-version: ${{ matrix.python-version }}
       - name: Sync dependencies
-        run: uv sync --locked --all-groups
+        run: uv sync --locked --all-groups --extra dev
       - name: Run mypy strict
         run: uv run mypy src/ --strict
 
@@ -107,7 +107,7 @@ jobs:
           version: "0.11.29"
           python-version: ${{ matrix.python-version }}
       - name: Sync dependencies
-        run: uv sync --locked --all-groups
+        run: uv sync --locked --all-groups --extra dev
       - name: Benchmark suite discovery
         run: uv run interop benchmark list
       - name: Run benchmark suite with mock adapter
