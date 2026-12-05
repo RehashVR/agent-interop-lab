@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-SERVER_SCRIPT = Path(__file__).resolve().parents[1] / "mcp_server" / "test_mcp_record_server.py"
+SERVER_SCRIPT = Path(__file__).resolve().parents[1] / "mcp_server" / "mcp_record_server_fixture.py"
 TMP_DATA_DIR = Path(__file__).resolve().parents[1] / "test_data_tmp"
 
 

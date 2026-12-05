@@ -95,7 +95,11 @@ class MCPClient:
     async def _create_stdio_streams(
         self, proc: asyncio.subprocess.Process
     ) -> tuple[Any, Any, asyncio.Task[None], asyncio.Task[None]]:
+        read_stream_writer: Any
+        read_stream: Any
         read_stream_writer, read_stream = anyio.create_memory_object_stream(0)
+        write_stream: Any
+        write_stream_reader: Any
         write_stream, write_stream_reader = anyio.create_memory_object_stream(0)
 
         async def _pump_stdout_to_session() -> None:

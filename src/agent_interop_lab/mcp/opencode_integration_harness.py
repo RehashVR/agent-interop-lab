@@ -28,7 +28,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,9 +36,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core.config import AppConfig
 from ..mcp.client import MCPClient
 from ..mcp.schemas import StdioServerConfig
-from ..security.execution import parse_ndjson_events
+from ..security.execution import parse_ndjson_events, resolve_opencode_executable
 
 #: MCP server name used for the record test server in project config.
 RECORD_SERVER_NAME = "agent-interop-record-server"
@@ -135,9 +135,12 @@ def verify_model_with_opencode(model: str) -> dict[str, Any]:
 
     Raises :class:`ModelValidationError` if the model is not found.
     """
+    opencode_exe = resolve_opencode_executable()
+    if opencode_exe is None:
+        raise ModelValidationError("OpenCode CLI not found on PATH")
     try:
         proc = subprocess.run(
-            ["opencode", "models"],
+            [opencode_exe, "models"],
             capture_output=True,
             check=False,
             text=True,
@@ -182,7 +185,7 @@ def verify_provider_and_credentials(model: str) -> dict[str, Any]:
     provider = model.split("/", 1)[0]
 
     # Check credentials via opencode auth list (does not print secrets)
-    opencode_path = shutil.which("opencode")
+    opencode_path = resolve_opencode_executable()
     if opencode_path is None:
         return {
             "model": model,
@@ -322,12 +325,14 @@ class MCPIntegrationHarness:
         MCPIntegrationHarness._id_counter = _counter + 1
         self.execution_id = execution_id or f"exec_{time.time_ns()}_{_counter}"
         self.record_id = record_id or f"rec_{time.time_ns()}_{_counter}"
+        self.run_id = f"run_{time.time_ns()}_{_counter}"
+        self._persistent_run_dir: Path | None = None
         self.server_script = (
             server_script
-            or Path(__file__).resolve().parents[2]
+            or Path(__file__).resolve().parents[3]
             / "tests"
             / "mcp_server"
-            / "test_mcp_record_server.py"
+            / "mcp_record_server_fixture.py"
         )
         self.mcp_proc: subprocess.Popen[Any] | None = None
         self._temp_storage_dir: Path | None = None
@@ -502,6 +507,20 @@ class MCPIntegrationHarness:
             "effective_servers": servers,
         }
 
+    def persist_report(self, report: dict[str, Any]) -> Path:
+        """Persist the integration report to ``.interop/runs/<run_id>/report.json``.
+
+        Returns the path to the written report file.
+        """
+        if self._persistent_run_dir is None:
+            # Default to the local .interop/runs directory.
+            config = AppConfig()
+            self._persistent_run_dir = config.runs_dir / self.run_id
+        self._persistent_run_dir.mkdir(parents=True, exist_ok=True)
+        report_path = self._persistent_run_dir / "report.json"
+        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return report_path
+
 
 async def _run_opcode_session(
     cmd: list[str],
@@ -527,10 +546,14 @@ async def _run_opcode_session(
         await proc.wait()
         raise RuntimeError(f"OpenCode session timed out after {timeout_seconds}s") from None
 
+    exit_code = await proc.wait()
+    stdout_text = stdout.decode("utf-8", errors="replace") if stdout else ""
+    stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
+
     return (
-        proc.returncode or -1,
-        stdout.decode("utf-8", errors="replace") if stdout else "",
-        stderr.decode("utf-8", errors="replace") if stderr else "",
+        exit_code if exit_code is not None else -1,
+        stdout_text,
+        stderr_text,
     )
 
 
@@ -540,6 +563,9 @@ def _extract_agent_tool_calls(raw_stdout: str) -> list[dict[str, Any]]:
     Returns a list of {"name": ..., "arguments": ...} dicts for observed
     tool calls. These are actual evidence of agent tool discovery, separate
     from server capability discovery (MCPClient.inspect()).
+
+    The old hardcoded allowlist (``["create_test_record", "echo", "add"]``)
+    is removed; any tool name that is a string is accepted.
     """
     events = parse_ndjson_events(raw_stdout)
     tool_calls_found: list[dict[str, Any]] = []
@@ -549,13 +575,37 @@ def _extract_agent_tool_calls(raw_stdout: str) -> list[dict[str, Any]]:
             for call in calls:
                 if isinstance(call, dict):
                     name = call.get("name")
-                    if name in ["create_test_record", "echo", "add"]:
+                    if isinstance(name, str):
                         tool_calls_found.append(
                             {
                                 "name": name,
                                 "arguments": call.get("arguments"),
+                                "part_id": call.get("partID") or call.get("part_id"),
+                                "message_id": call.get("messageID") or call.get("message_id"),
+                                "call_id": call.get("callID") or call.get("call_id"),
                             }
                         )
+        # Modern OpenCode v2.4.3 event shape: event["part"]["type"] == "tool"
+        part = event.get("part")
+        if not isinstance(part, dict):
+            part = (
+                event.get("properties", {}).get("part")
+                if isinstance(event.get("properties"), dict)
+                else None
+            )
+        if isinstance(part, dict) and part.get("type") == "tool":
+            name = part.get("tool")
+            if isinstance(name, str):
+                state = part.get("state", {}) if isinstance(part.get("state"), dict) else {}
+                tool_calls_found.append(
+                    {
+                        "name": name,
+                        "arguments": state.get("arguments"),
+                        "part_id": part.get("partID") or part.get("part_id"),
+                        "message_id": part.get("messageID") or part.get("message_id"),
+                        "call_id": part.get("callID") or part.get("call_id"),
+                    }
+                )
     return tool_calls_found
 
 
@@ -583,6 +633,7 @@ def _build_report(data: _ReportData) -> dict[str, Any]:
         "agent": "OpenCode",
         "protocol": "MCP / STDIO",
         "execution_id": data.harness.execution_id,
+        "run_id": data.harness.run_id,
         "agent_response": "RECEIVED" if data.raw_stdout else "FAILED",
         "tool_invocation": ("OBSERVED" if tool_invocation_observed else "NOT OBSERVED"),
         "tool_result": data.verification.get("recorded_data"),
@@ -671,7 +722,7 @@ async def run_m22_integration_harness(
         # Connect MCP client over STDIO using the existing connect_stdio context manager
         client = MCPClient(timeout_seconds=30)
         config = StdioServerConfig(command=sys.executable, args=[str(harness.server_script)])
-        async with client.connect_stdio(config):
+        async with client.connect_stdio(config, allow_subprocess=True):
             # --- Server capability discovery (MCPClient.inspect()) ---
             # This shows what the MCP server offers. It is NOT proof that
             # the OpenCode agent discovered or used any tool.
@@ -680,6 +731,7 @@ async def run_m22_integration_harness(
 
             # --- Run the actual OpenCode CLI session ---
             # The model is ALWAYS passed explicitly via --model.
+            # The task is passed as a positional argument (no --prompt flag).
             cmd = [
                 "opencode",
                 "run",
@@ -687,7 +739,6 @@ async def run_m22_integration_harness(
                 "json",
                 "--model",
                 resolved_model,
-                "--prompt",
                 task,
             ]
             if auto_approve:
@@ -711,7 +762,7 @@ async def run_m22_integration_harness(
                 expected_payload={"project": "Agent Interop Lab", "milestone": "M2.2"}
             )
 
-            return _build_report(
+            report = _build_report(
                 _ReportData(
                     harness=harness,
                     server_tool_names=server_tool_names,
@@ -726,6 +777,11 @@ async def run_m22_integration_harness(
                     provider_readiness=provider_readiness,
                 )
             )
+
+            # Persist the report to .interop/runs/<run_id>/report.json
+            harness.persist_report(report)
+
+            return report
     finally:
         # Clean up: terminate MCP server
         if harness.mcp_proc:
@@ -734,3 +790,68 @@ async def run_m22_integration_harness(
                 harness.mcp_proc.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 harness.mcp_proc.kill()
+
+
+def format_diagnostic_summary(diagnostics: dict[str, Any]) -> str:
+    """Build a concise diagnostic summary for failed live runs.
+
+    Includes only redacted, non-sensitive diagnostic information:
+    OpenCode exit code, stdout/stderr presence and byte counts, event counts,
+    tool invocation names, and independent verification status.
+    """
+    lines: list[str] = []
+    lines.append(f"OpenCode exit code: {diagnostics.get('open_code_exit_code', 'unknown')}")
+    stdout = diagnostics.get("raw_stdout_redacted", "")
+    stderr = diagnostics.get("raw_stderr_redacted", "")
+    lines.append(f"stdout bytes: {len(stdout or '')}")
+    lines.append(f"stderr bytes: {len(stderr or '')}")
+    tool_calls = diagnostics.get("tool_calls_found", [])
+    lines.append(f"tool_calls_found: {len(tool_calls)}")
+    for tc in tool_calls:
+        if isinstance(tc, dict):
+            lines.append(f"  - tool_call: {tc.get('name', 'unknown')}")
+            stderr_text = stderr or ""
+            lines.append(f"stderr (first 200 chars): {stderr_text[:200]}")
+    events = parse_ndjson_events(stdout)
+    if events:
+        lines.append(f"NDJSON events parsed: {len(events)}")
+        event_types: dict[str, int] = {}
+        for event in events:
+            if isinstance(event, dict):
+                etype = event.get("type", "unknown")
+                event_types[etype] = event_types.get(etype, 0) + 1
+        for etype, count in sorted(event_types.items()):
+            lines.append(f"  - {etype}: {count}")
+    assistant_response = any(
+        e.get("type") in ("message", "assistant")
+        or (
+            isinstance(e.get("part"), dict) and e.get("part", {}).get("type") in ("text", "content")
+        )
+        for e in events
+        if isinstance(e, dict)
+    )
+    if assistant_response:
+        lines.append("assistant response: present")
+    else:
+        lines.append("assistant response: not found")
+    return "\n".join(lines)
+
+
+__all__ = [
+    "LiveAuthNotConfiguredError",
+    "MCPIntegrationHarness",
+    "ModelNotConfiguredError",
+    "ModelValidationError",
+    "ProviderNotReadyError",
+    "_build_project_opencode_config",
+    "_extract_agent_tool_calls",
+    "_is_live_authorized",
+    "_require_explicit_model",
+    "_require_live_auth",
+    "_run_opcode_session",
+    "format_diagnostic_summary",
+    "run_m22_integration_harness",
+    "verify_effective_config_selects_model",
+    "verify_model_with_opencode",
+    "verify_provider_and_credentials",
+]

@@ -20,7 +20,7 @@ from .exceptions import ValidationError, WorkflowError
 
 SCHEMA_VERSION = 1
 
-KNOWN_ADAPTERS = {"mock", "opencode"}
+KNOWN_ADAPTERS = {"mock", "opencode", "claude_code", "codex"}
 
 
 class AgentConfig(BaseModel):

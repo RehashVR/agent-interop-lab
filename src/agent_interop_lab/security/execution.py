@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import shlex
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,61 @@ from ..core.exceptions import (
     SecurityError,
 )
 from .redaction import redact_environment
+
+
+def resolve_opencode_executable() -> str | None:
+    """Resolve the OpenCode executable path for direct subprocess execution.
+
+    On Windows, ``opencode`` resolves to a ``.cmd`` batch wrapper that cannot
+    be executed directly via ``create_subprocess_exec`` (it requires the shell
+    to interpret). This function resolves the native ``.exe`` entry point
+    alongside the wrapper so subprocess calls can avoid the shell entirely,
+    eliminating command-injection risk from shell metacharacters.
+
+    Supports installation paths containing spaces and Unicode by using
+    ``os.path`` operations throughout rather than string concatenation.
+
+    Returns the resolved native executable path, or ``None`` if OpenCode is not
+    installed or the native executable cannot be located. On non-Windows
+    platforms, returns ``shutil.which("opencode")``.
+
+    Raises nothing; callers should use :func:`require_opencode_executable`
+    when a verified executable is required.
+    """
+    opencode_path = shutil.which("opencode")
+    if opencode_path is None:
+        return None
+
+    # On Windows, resolve .cmd/.bat wrapper to the native .exe entry point.
+    if os.name == "nt" and opencode_path.lower().endswith((".cmd", ".bat")):
+        wrapper_dir = os.path.dirname(opencode_path)
+        native_exe = os.path.join(
+            wrapper_dir, "node_modules", "@opencode", "cli", "bin", "opencode.exe"
+        )
+        if os.path.isfile(native_exe):
+            return native_exe
+        # Native executable not found — fail closed rather than returning
+        # the .cmd wrapper (which cannot be executed without the shell).
+        return None
+
+    return opencode_path
+
+
+def require_opencode_executable() -> str:
+    """Resolve the OpenCode executable path, raising if unavailable.
+
+    Raises:
+        AdapterError: If OpenCode is not installed or the native executable
+            cannot be resolved on Windows.
+    """
+    exe = resolve_opencode_executable()
+    if exe is None:
+        raise AdapterError(
+            "OpenCode CLI is not installed or not on PATH. Install it from https://opencode.ai"
+        )
+    if not os.path.isfile(exe):
+        raise AdapterError(f"Resolved OpenCode executable does not exist: {exe!r}")
+    return exe
 
 
 @dataclass

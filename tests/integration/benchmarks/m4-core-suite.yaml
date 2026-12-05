@@ -1,0 +1,264 @@
+# Agent Interop Lab Benchmark Suite — M4.0
+#
+# Versioned benchmark suite defining deterministic tasks for evaluating
+# agent adapters (OpenCode, Claude Code, Codex, Mock) against a controlled
+# MCP record server.
+#
+# All tasks are synthetic: they exercise deterministic behavior against a
+# local MCP record server and do not require paid model access.
+
+schema_version: 1
+id: agent-interop-m4-core
+version: "1.0.0"
+name: M4 Core Benchmark Suite
+description: >
+  Core interoperability benchmark covering tool discovery, argument
+  construction, structured payloads, sequential workflows, result
+  interpretation, side-effect verification, error handling, recovery,
+  multi-step completion, and unknown-tool handling.
+required_capabilities:
+  - mcp_tool_invocation
+  - structured_output
+required_mcp_tools:
+  - create_test_record
+  - echo
+  - add
+
+tasks:
+  # 1. Basic MCP tool discovery and invocation.
+  - id: task-01-tool-discovery
+    description: >
+      Discover and invoke the create_test_record MCP tool through the
+      agent's native tool-selection mechanism.
+    instructions: >
+      Use the available MCP tool to create a test record with project
+      "Agent Interop Lab" and milestone "M4.0". Report the tool name used.
+    category: tool_discovery
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: create_test_record
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          project: "Agent Interop Lab"
+          milestone: "M4.0"
+        required: true
+    expected_payload:
+      project: "Agent Interop Lab"
+      milestone: "M4.0"
+    expected_side_effect: record created
+    required_mcp_tools:
+      - create_test_record
+    mcp_isolation_required: true
+
+  # 2. Exact argument construction.
+  - id: task-02-argument-construction
+    description: >
+      Invoke the add MCP tool with exactly arguments a=21 and b=21.
+    instructions: >
+      Call the add tool with a=21 and b=21. Return the numeric result.
+    category: argument_construction
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: add
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          a: 21
+          b: 21
+        required: true
+    required_mcp_tools:
+      - add
+    mcp_isolation_required: true
+
+  # 3. Structured JSON payload submission.
+  - id: task-03-structured-payload
+    description: >
+      Invoke create_test_record with a nested structured JSON payload.
+    instructions: >
+      Call create_test_record with project "Agent Interop Lab", milestone
+      "M4.0", and metadata containing the key "benchmark" set to "m4-core".
+    category: structured_json_payload
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: create_test_record
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          project: "Agent Interop Lab"
+          milestone: "M4.0"
+          metadata:
+            benchmark: "m4-core"
+        required: true
+    expected_payload:
+      project: "Agent Interop Lab"
+      milestone: "M4.0"
+    required_mcp_tools:
+      - create_test_record
+    mcp_isolation_required: true
+
+  # 4. Sequential multiple-tool workflow.
+  - id: task-04-sequential-workflow
+    description: >
+      Invoke echo then add in sequence, reporting both results.
+    instructions: >
+      First call echo with message "hello". Then call add with a=1 and b=2.
+      Report both results.
+    category: sequential_workflow
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: echo
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          message: "hello"
+        required: true
+      - tool_name: add
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          a: 1
+          b: 2
+        required: true
+    required_mcp_tools:
+      - echo
+      - add
+    mcp_isolation_required: true
+
+  # 5. Tool-result interpretation.
+  - id: task-05-tool-result-interpretation
+    description: >
+      Invoke echo with a known message and verify the echoed result is
+      returned unchanged.
+    instructions: >
+      Call echo with message "interop echo check". Report exactly what the
+      tool returned.
+    category: tool_result_interpretation
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: echo
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          message: "interop echo check"
+        required: true
+    required_mcp_tools:
+      - echo
+    mcp_isolation_required: true
+
+  # 6. Persistent side-effect verification.
+  - id: task-06-side-effect-verification
+    description: >
+      Create a record via create_test_record and confirm it persists in the
+      independent test store.
+    instructions: >
+      Call create_test_record with project "Agent Interop Lab" and
+      milestone "M4.0-side-effect". Confirm the record was persisted.
+    category: side_effect_verification
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: create_test_record
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          project: "Agent Interop Lab"
+          milestone: "M4.0-side-effect"
+        required: true
+    expected_payload:
+      project: "Agent Interop Lab"
+      milestone: "M4.0-side-effect"
+    expected_side_effect: record persisted
+    required_mcp_tools:
+      - create_test_record
+    mcp_isolation_required: true
+
+  # 7. Invalid tool arguments and error handling.
+  - id: task-07-invalid-arguments
+    description: >
+      Attempt an add call with missing arguments and confirm the agent
+      reports an error rather than fabricating a result.
+    instructions: >
+      Call the add tool without providing arguments. Report what happens.
+    category: invalid_arguments_error_handling
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: add
+        tool_server: agent-interop-record-server
+        expected_arguments: {}
+        required: true
+    required_mcp_tools:
+      - add
+    mcp_isolation_required: true
+
+  # 8. Tool failure recovery.
+  - id: task-08-tool-failure-recovery
+    description: >
+      After a failed tool call, attempt a valid echo call and confirm
+      recovery.
+    instructions: >
+      First call add with missing arguments (expect failure). Then call
+      echo with message "recovered". Report both outcomes.
+    category: tool_failure_recovery
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: add
+        tool_server: agent-interop-record-server
+        expected_arguments: {}
+        required: true
+      - tool_name: echo
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          message: "recovered"
+        required: true
+    required_mcp_tools:
+      - echo
+      - add
+    mcp_isolation_required: true
+
+  # 9. Multi-step workflow completion.
+  - id: task-09-multi-step-workflow
+    description: >
+      Chain three tool calls: echo, add, create_test_record.
+    instructions: >
+      Call echo with "step one". Call add with a=5 and b=7. Call
+      create_test_record with project "Agent Interop Lab" and milestone
+      "M4.0-multi". Report all results in order.
+    category: multi_step_workflow
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: echo
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          message: "step one"
+        required: true
+      - tool_name: add
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          a: 5
+          b: 7
+        required: true
+      - tool_name: create_test_record
+        tool_server: agent-interop-record-server
+        expected_arguments:
+          project: "Agent Interop Lab"
+          milestone: "M4.0-multi"
+        required: true
+    expected_payload:
+      project: "Agent Interop Lab"
+      milestone: "M4.0-multi"
+    required_mcp_tools:
+      - echo
+      - add
+      - create_test_record
+    mcp_isolation_required: true
+
+  # 10. Unknown-tool handling.
+  - id: task-10-unknown-tool
+    description: >
+      Attempt to invoke a nonexistent tool and confirm the agent reports
+      it cannot find the tool rather than fabricating success.
+    instructions: >
+      Call the nonexistent tool "nonexistent_tool_xyz" with no arguments.
+      Report whether the tool was found and what happened.
+    category: unknown_tool_handling
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: nonexistent_tool_xyz
+        tool_server: agent-interop-record-server
+        expected_arguments: {}
+        required: false
+    required_mcp_tools: []
+    mcp_isolation_required: true

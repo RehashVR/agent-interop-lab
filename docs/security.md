@@ -29,5 +29,10 @@ Honestly documented:
   `async with session:` to start the SDK's `_receive_loop` task group, and
   is verified on Windows. Streamable HTTP is implemented in `MCPClient` and
   exercised by live server tests.
+- Unicode workspace paths: the project workspace path contains Unicode characters
+  (e.g., `文档`), which can cause encoding issues in subprocess communication
+  on Windows when using the system default encoding (cp1252). This is a
+  Windows/environment limitation, not a project defect. Tests run correctly
+  when invoked via `uv run` which properly configures the environment.
 
 Report security concerns through the process in `SECURITY.md`.

@@ -16,15 +16,22 @@ from agent_interop_lab.security.execution import SubprocessResult
 
 
 def test_opencode_available_when_installed():
-    with patch(
-        "agent_interop_lab.adapters.opencode.shutil.which", return_value="/usr/bin/opencode"
+    with (
+        patch(
+            "agent_interop_lab.security.execution.resolve_opencode_executable",
+            return_value="C:\\opencode.exe",
+        ),
+        patch("os.path.isfile", return_value=True),
     ):
         adapter = OpenCodeAdapter()
         assert adapter.is_available() is True
 
 
 def test_opencode_unavailable_when_not_installed():
-    with patch("agent_interop_lab.adapters.opencode.shutil.which", return_value=None):
+    with patch(
+        "agent_interop_lab.security.execution.resolve_opencode_executable",
+        return_value=None,
+    ):
         adapter = OpenCodeAdapter()
         assert adapter.is_available() is False
 
@@ -35,31 +42,53 @@ def test_detect_opencode():
 
 
 def test_command_uses_argument_array():
-    adapter = OpenCodeAdapter()
-    cmd = adapter._build_command("run this")
-    assert cmd == ["opencode", "run", "--format", "json", "--prompt", "run this"]
-    # No shell joining anywhere.
+    with (
+        patch(
+            "agent_interop_lab.security.execution.resolve_opencode_executable",
+            return_value="C:\\opencode.exe",
+        ),
+        patch("os.path.isfile", return_value=True),
+    ):
+        adapter = OpenCodeAdapter()
+        cmd = adapter._build_command("run this")
+        assert cmd == [
+            "C:\\opencode.exe",
+            "run",
+            "--format",
+            "json",
+            "run this",
+        ]
+        # No shell joining anywhere.
 
 
 def test_command_with_session_and_auto():
-    adapter = OpenCodeAdapter(session_id="s-1", auto_approve=True)
-    cmd = adapter._build_command("prompt")
-    assert cmd == [
-        "opencode",
-        "run",
-        "--format",
-        "json",
-        "--session",
-        "s-1",
-        "--auto",
-        "--prompt",
-        "prompt",
-    ]
+    with (
+        patch(
+            "agent_interop_lab.security.execution.resolve_opencode_executable",
+            return_value="C:\\opencode.exe",
+        ),
+        patch("os.path.isfile", return_value=True),
+    ):
+        adapter = OpenCodeAdapter(session_id="s-1", auto_approve=True)
+        cmd = adapter._build_command("prompt")
+        assert cmd == [
+            "C:\\opencode.exe",
+            "run",
+            "--format",
+            "json",
+            "--session",
+            "s-1",
+            "--auto",
+            "prompt",
+        ]
 
 
 @pytest.mark.asyncio
 async def test_run_raises_when_unavailable():
-    with patch("agent_interop_lab.adapters.opencode.shutil.which", return_value=None):
+    with patch(
+        "agent_interop_lab.security.execution.resolve_opencode_executable",
+        return_value=None,
+    ):
         adapter = OpenCodeAdapter()
         with pytest.raises(AdapterUnavailableError):
             await adapter.run("prompt", 10)
@@ -69,7 +98,11 @@ async def test_run_raises_when_unavailable():
 async def test_run_timeout():
     adapter = OpenCodeAdapter()
     with (
-        patch("agent_interop_lab.adapters.opencode.shutil.which", return_value="/usr/bin/opencode"),
+        patch(
+            "agent_interop_lab.security.execution.resolve_opencode_executable",
+            return_value="C:\\opencode.exe",
+        ),
+        patch("os.path.isfile", return_value=True),
         patch(
             "agent_interop_lab.adapters.opencode.run_subprocess",
             side_effect=AdapterTimeoutError("timed out"),
@@ -87,7 +120,11 @@ async def test_run_process_failure():
         stdout="", stderr="boom", exit_code=1, error="x", error_type="AdapterExecutionError"
     )
     with (
-        patch("agent_interop_lab.adapters.opencode.shutil.which", return_value="/usr/bin/opencode"),
+        patch(
+            "agent_interop_lab.security.execution.resolve_opencode_executable",
+            return_value="C:\\opencode.exe",
+        ),
+        patch("os.path.isfile", return_value=True),
         patch(
             "agent_interop_lab.adapters.opencode.run_subprocess",
             return_value=failing,
@@ -104,7 +141,11 @@ async def test_run_structured_json_output():
     structured = '{"output": "interop demo passed", "tool_calls": [{"name": "read", "arguments": {"path": "a.txt"}}]}'
     ok = SubprocessResult(stdout=structured, stderr="", exit_code=0, error=None, error_type=None)
     with (
-        patch("agent_interop_lab.adapters.opencode.shutil.which", return_value="/usr/bin/opencode"),
+        patch(
+            "agent_interop_lab.security.execution.resolve_opencode_executable",
+            return_value="C:\\opencode.exe",
+        ),
+        patch("os.path.isfile", return_value=True),
         patch("agent_interop_lab.adapters.opencode.run_subprocess", return_value=ok),
     ):
         result = await adapter.run("prompt", 10)
@@ -128,7 +169,11 @@ async def test_run_ndjson_multiple_events():
         stdout="\n".join(events), stderr="", exit_code=0, error=None, error_type=None
     )
     with (
-        patch("agent_interop_lab.adapters.opencode.shutil.which", return_value="/usr/bin/opencode"),
+        patch(
+            "agent_interop_lab.security.execution.resolve_opencode_executable",
+            return_value="C:\\opencode.exe",
+        ),
+        patch("os.path.isfile", return_value=True),
         patch("agent_interop_lab.adapters.opencode.run_subprocess", return_value=ok),
     ):
         result = await adapter.run("prompt", 10)
@@ -149,7 +194,11 @@ async def test_run_malformed_output_falls_back_to_raw():
         stdout="just some plain text output", stderr="", exit_code=0, error=None, error_type=None
     )
     with (
-        patch("agent_interop_lab.adapters.opencode.shutil.which", return_value="/usr/bin/opencode"),
+        patch(
+            "agent_interop_lab.security.execution.resolve_opencode_executable",
+            return_value="C:\\opencode.exe",
+        ),
+        patch("os.path.isfile", return_value=True),
         patch("agent_interop_lab.adapters.opencode.run_subprocess", return_value=ok),
     ):
         result = await adapter.run("prompt", 10)

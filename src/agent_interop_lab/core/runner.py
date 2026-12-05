@@ -10,6 +10,8 @@ from typing import Any
 
 from .. import __version__
 from ..adapters.base import Adapter
+from ..adapters.claude_code import ClaudeCodeAdapter
+from ..adapters.codex import CodexAdapter
 from ..adapters.mock import MockAdapter
 from ..adapters.opencode import OpenCodeAdapter
 from ..benchmarking.evaluator import classify_failure, pass_rate
@@ -32,6 +34,10 @@ def _select_adapter(adapter_name: str) -> Adapter:
         return MockAdapter()
     if adapter_name == "opencode":
         return OpenCodeAdapter()
+    if adapter_name == "claude_code":
+        return ClaudeCodeAdapter()
+    if adapter_name == "codex":
+        return CodexAdapter()
     raise ValidationError(f"Unknown adapter '{adapter_name}'")
 
 

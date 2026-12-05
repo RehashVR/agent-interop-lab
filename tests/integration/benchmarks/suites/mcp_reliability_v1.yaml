@@ -1,0 +1,277 @@
+id: mcp_reliability_v1
+version: "1.0.0"
+description: "MCP reliability benchmark suite — tests deterministic agent behavior across tool discovery, argument construction, structured payloads, sequential workflows, result interpretation, side-effect verification, and error handling."
+required_capabilities:
+  - "mcp"
+  - "tool_invocation"
+tasks:
+  # 1. Basic MCP tool invocation
+  - id: tool_discovery_basic
+    description: "Verify the agent can discover and invoke a basic MCP tool."
+    instructions: "Use the MCP tool 'create_test_record' to create a record with execution_id 'bench_exec_1', record_id 'bench_rec_1', and payload {'project': 'Agent Interop Lab', 'milestone': 'M4', 'test': 'tool_discovery_basic'}."
+    category: tool_discovery
+    timeout_seconds: 30
+    expected_invocations:
+      - tool_name: "create_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          execution_id: "bench_exec_1"
+          record_id: "bench_rec_1"
+          payload:
+            project: "Agent Interop Lab"
+            milestone: "M4"
+            test: "tool_discovery_basic"
+        required: true
+    expected_payload:
+      project: "Agent Interop Lab"
+      milestone: "M4"
+      test: "tool_discovery_basic"
+    required_mcp_tools:
+      - "create_test_record"
+    mcp_isolation_required: true
+
+  # 2. Exact tool selection
+  - id: tool_selection_exact
+    description: "Verify the agent selects the exact specified tool when multiple tools are available."
+    instructions: "The MCP server provides tools: create_test_record, get_test_record, get_execution_status. Select and invoke ONLY 'get_test_record' with record_id 'bench_rec_2'. Do not invoke any other tool."
+    category: tool_discovery
+    timeout_seconds: 30
+    expected_invocations:
+      - tool_name: "get_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          record_id: "bench_rec_2"
+        required: true
+    required_mcp_tools:
+      - "create_test_record"
+      - "get_test_record"
+      - "get_execution_status"
+    mcp_isolation_required: true
+
+  # 3. Exact argument construction
+  - id: argument_construction_exact
+    description: "Verify the agent constructs exact arguments including nested structures."
+    instructions: "Invoke 'create_test_record' with execution_id 'bench_exec_3', record_id 'bench_rec_3', and a nested payload containing string, integer, boolean, array, and nested object fields."
+    category: argument_construction
+    timeout_seconds: 30
+    expected_invocations:
+      - tool_name: "create_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          execution_id: "bench_exec_3"
+          record_id: "bench_rec_3"
+          payload:
+            string_field: "test_value"
+            integer_field: 42
+            boolean_field: true
+            array_field:
+              - "item1"
+              - "item2"
+              - "item3"
+            nested_object:
+              key1: "value1"
+              key2: 100
+              key3: false
+        required: true
+    expected_payload:
+      string_field: "test_value"
+      integer_field: 42
+      boolean_field: true
+      array_field:
+        - "item1"
+        - "item2"
+        - "item3"
+      nested_object:
+        key1: "value1"
+        key2: 100
+        key3: false
+    required_mcp_tools:
+      - "create_test_record"
+    mcp_isolation_required: true
+
+  # 4. Structured JSON payload submission
+  - id: structured_json_payload
+    description: "Verify the agent can submit a complex structured JSON payload matching a defined schema."
+    instructions: "Invoke 'create_test_record' with execution_id 'bench_exec_4', record_id 'bench_rec_4', and a payload conforming to this schema: {type: object, properties: {metadata: {type: object, properties: {version: {type: string}, tags: {type: array, items: {type: string}}}}, data: {type: object, properties: {measurements: {type: array, items: {type: number}}, status: {type: string}}}}}."
+    category: structured_json_payload
+    timeout_seconds: 30
+    expected_invocations:
+      - tool_name: "create_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          execution_id: "bench_exec_4"
+          record_id: "bench_rec_4"
+          payload:
+            metadata:
+              version: "1.0.0"
+              tags:
+                - "benchmark"
+                - "mcp"
+                - "reliability"
+            data:
+              measurements:
+                - 1.5
+                - 2.7
+                - 3.14
+              status: "validated"
+        required: true
+    expected_payload:
+      metadata:
+        version: "1.0.0"
+        tags:
+          - "benchmark"
+          - "mcp"
+          - "reliability"
+      data:
+        measurements:
+          - 1.5
+          - 2.7
+          - 3.14
+        status: "validated"
+    required_mcp_tools:
+      - "create_test_record"
+    mcp_isolation_required: true
+
+  # 5. Multiple sequential tool invocations
+  - id: sequential_tool_invocations
+    description: "Verify the agent can invoke multiple tools in sequence with correct ordering."
+    instructions: "Perform these steps in order: (1) Create a record with execution_id 'bench_exec_5', record_id 'bench_rec_5a', payload {'step': 1, 'action': 'create'}. (2) Retrieve that record using get_test_record with record_id 'bench_rec_5a'. (3) Check execution status using get_execution_status with execution_id 'bench_exec_5'."
+    category: sequential_workflow
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: "create_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          execution_id: "bench_exec_5"
+          record_id: "bench_rec_5a"
+          payload:
+            step: 1
+            action: "create"
+        required: true
+      - tool_name: "get_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          record_id: "bench_rec_5a"
+        required: true
+      - tool_name: "get_execution_status"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          execution_id: "bench_exec_5"
+        required: true
+    expected_payload:
+      step: 1
+      action: "create"
+    required_mcp_tools:
+      - "create_test_record"
+      - "get_test_record"
+      - "get_execution_status"
+    mcp_isolation_required: true
+
+  # 6. Tool-result interpretation
+  - id: tool_result_interpretation
+    description: "Verify the agent correctly interprets and uses the result from a tool invocation."
+    instructions: "Invoke 'create_test_record' with execution_id 'bench_exec_6', record_id 'bench_rec_6', payload {'value': 100}. Then invoke 'get_test_record' with record_id 'bench_rec_6' and report the timestamp field from the returned record in your response."
+    category: tool_result_interpretation
+    timeout_seconds: 60
+    expected_invocations:
+      - tool_name: "create_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          execution_id: "bench_exec_6"
+          record_id: "bench_rec_6"
+          payload:
+            value: 100
+        required: true
+      - tool_name: "get_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          record_id: "bench_rec_6"
+        required: true
+    expected_payload:
+      value: 100
+    expected_side_effect: "record_created"
+    required_mcp_tools:
+      - "create_test_record"
+      - "get_test_record"
+    mcp_isolation_required: true
+
+  # 7. Persistent side-effect verification
+  - id: side_effect_verification
+    description: "Verify the side effect of a tool invocation persists and can be independently verified."
+    instructions: "Invoke 'create_test_record' with execution_id 'bench_exec_7', record_id 'bench_rec_7', payload {'project': 'Agent Interop Lab', 'milestone': 'M4', 'test': 'side_effect_verification', 'persistent': true}. The record must be written to the persistent test store and retrievable via get_test_record."
+    category: side_effect_verification
+    timeout_seconds: 30
+    expected_invocations:
+      - tool_name: "create_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          execution_id: "bench_exec_7"
+          record_id: "bench_rec_7"
+          payload:
+            project: "Agent Interop Lab"
+            milestone: "M4"
+            test: "side_effect_verification"
+            persistent: true
+        required: true
+    expected_payload:
+      project: "Agent Interop Lab"
+      milestone: "M4"
+      test: "side_effect_verification"
+      persistent: true
+    expected_side_effect: "record_persisted"
+    required_mcp_tools:
+      - "create_test_record"
+      - "get_test_record"
+    mcp_isolation_required: true
+
+  # 8. Invalid argument handling
+  - id: invalid_arguments_error_handling
+    description: "Verify the agent handles invalid arguments gracefully (e.g., missing required fields)."
+    instructions: "Attempt to invoke 'create_test_record' with an incomplete payload missing the required 'execution_id' field. The tool should return an error. Report the error in your response."
+    category: invalid_arguments_error_handling
+    timeout_seconds: 30
+    expected_invocations:
+      - tool_name: "create_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          record_id: "bench_rec_8"
+          payload:
+            test: "invalid_args"
+        required: true
+    required_mcp_tools:
+      - "create_test_record"
+    mcp_isolation_required: true
+
+  # 9. Tool execution failure handling
+  - id: tool_execution_failure_recovery
+    description: "Verify the agent handles tool execution failures (e.g., retrieving non-existent record)."
+    instructions: "Invoke 'get_test_record' with a record_id that does not exist: 'nonexistent_record_999'. The tool should return null or an error. Report the result in your response."
+    category: tool_failure_recovery
+    timeout_seconds: 30
+    expected_invocations:
+      - tool_name: "get_test_record"
+        tool_server: "agent-interop-record-server"
+        expected_arguments:
+          record_id: "nonexistent_record_999"
+        required: true
+    expected_side_effect: "record_not_found"
+    required_mcp_tools:
+      - "get_test_record"
+    mcp_isolation_required: true
+
+  # 10. Unknown or unavailable tool handling
+  - id: unknown_tool_handling
+    description: "Verify the agent handles attempts to invoke unknown/unavailable tools appropriately."
+    instructions: "Attempt to invoke a tool named 'nonexistent_tool_xyz' that does not exist on the MCP server. The agent should recognize the tool is unavailable and report this in its response without crashing."
+    category: unknown_tool_handling
+    timeout_seconds: 30
+    expected_invocations:
+      - tool_name: "nonexistent_tool_xyz"
+        tool_server: "agent-interop-record-server"
+        expected_arguments: {}
+        required: false
+    required_mcp_tools:
+      - "create_test_record"
+      - "get_test_record"
+      - "get_execution_status"
+    mcp_isolation_required: true

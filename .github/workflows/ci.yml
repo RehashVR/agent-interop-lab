@@ -5,8 +5,38 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
+  lint:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+        with:
+          version: "0.11.29"
+          python-version: ${{ matrix.python-version }}
+      - name: Sync dependencies
+        run: uv sync --locked --all-groups
+      - name: Run ruff lint
+        run: uv run ruff check src/ tests/
+      - name: Run ruff format check
+        run: uv run ruff format --check src/ tests/
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -15,27 +45,83 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.12"]
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+        with:
+          version: "0.11.29"
           python-version: ${{ matrix.python-version }}
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v3
-
       - name: Sync dependencies
-        run: uv sync --extra dev
-
+        run: uv sync --locked --all-groups
       - name: Run test suite with coverage
-        run: uv run pytest --cov=src/agent_interop_lab --cov-report=term --cov-report=xml
+        run: uv run pytest --cov=src/agent_interop_lab --cov-report=term --cov-report=xml --junitxml=junit.xml
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: junit-results-${{ matrix.os }}-${{ matrix.python-version }}
+          path: junit.xml
+          retention-days: 7
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: coverage-${{ matrix.os }}-${{ matrix.python-version }}
+          path: coverage.xml
+          retention-days: 7
 
-      - name: Run ruff lint
-        run: uv run ruff check src tests
-
-      - name: Run ruff format check
-        run: uv run ruff format --check src tests
-
+  mypy:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+        with:
+          version: "0.11.29"
+          python-version: ${{ matrix.python-version }}
+      - name: Sync dependencies
+        run: uv sync --locked --all-groups
       - name: Run mypy strict
-        run: uv run mypy src
+        run: uv run mypy src/ --strict
+
+  benchmark:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+        with:
+          version: "0.11.29"
+          python-version: ${{ matrix.python-version }}
+      - name: Sync dependencies
+        run: uv sync --locked --all-groups
+      - name: Benchmark suite discovery
+        run: uv run interop benchmark list
+      - name: Run benchmark suite with mock adapter
+        run: uv run interop benchmark run tests/integration/benchmarks/suites/mcp_reliability_v1.yaml --agent mock
+      - name: Generate JSON report
+        run: uv run interop benchmark report mcp_reliability_v1 --format json --out .interop/benchmarks/mcp_reliability_v1-report.json
+      - name: Generate Markdown report
+        run: uv run interop benchmark report mcp_reliability_v1 --format markdown --out .interop/benchmarks/mcp_reliability_v1-report.md
+      - name: Generate HTML report
+        run: uv run interop benchmark report mcp_reliability_v1 --format html --out .interop/benchmarks/mcp_reliability_v1-report.html
+      - name: Upload benchmark report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: benchmark-report-${{ matrix.os }}-${{ matrix.python-version }}
+          path: .interop/benchmarks/mcp_reliability_v1-report.*
+          retention-days: 7

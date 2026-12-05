@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+# MCP SDK v1 uses FastMCP
 from mcp.server.fastmcp import FastMCP
 
 server = FastMCP("agent-interop-test-server")

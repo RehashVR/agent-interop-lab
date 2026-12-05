@@ -80,7 +80,7 @@ def test_end_to_end_workflow_offline(e2e_env):
     #    the result is observable evidence, not an agent claim. Raw MCP
     #    JSON-RPC over stdio is used because it is proven to work
     #    cross-platform (including this Windows dev environment).
-    server_script = Path(__file__).resolve().parents[1] / "mcp_server" / "test_server.py"
+    server_script = Path(__file__).resolve().parents[1] / "mcp_server" / "server_fixture.py"
 
     async def _invoke_mcp() -> str:
         proc = await asyncio.create_subprocess_exec(

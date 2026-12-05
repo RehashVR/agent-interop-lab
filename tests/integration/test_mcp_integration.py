@@ -18,8 +18,7 @@ import json
 import socket
 import subprocess
 import sys
-import threading
-import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -28,7 +27,7 @@ import pytest
 from agent_interop_lab.mcp.client import MCPClient
 from agent_interop_lab.mcp.schemas import StreamableHTTPConfig
 
-SERVER_SCRIPT = Path(__file__).resolve().parents[1] / "mcp_server" / "test_server.py"
+SERVER_SCRIPT = Path(__file__).resolve().parents[1] / "mcp_server" / "server_fixture.py"
 
 
 async def _spawn_server():
@@ -308,65 +307,77 @@ async def test_stdio_server_termination():
         assert proc.returncode is not None
 
 
-def _find_free_port() -> int:
-    """Find an unused TCP port on localhost.
+SERVER_HELPER = Path(__file__).resolve().parent / "run_mcp_http_server.py"
 
-    Sets SO_REUSEADDR so the port can be reused immediately after a previous
-    process releases it, reducing port-conflict flakiness on Windows.
+
+def _get_ephemeral_port() -> int:
+    """Get an unused TCP port on localhost from the OS.
+
+    Returns a port number. The port is NOT reserved; caller must handle
+    potential race conditions (very low probability with OS-assigned ports).
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
+        return s.getsockname()[1]
 
 
-SERVER_HELPER = Path(__file__).resolve().parent / "run_mcp_http_server.py"
+async def _run_streamable_http_server(port: int) -> subprocess.Popen:
+    """Start the Streamable HTTP server subprocess.
 
+    Uses DEVNULL for stdout/stderr to avoid pipe buffering issues.
+    """
+    # Run from project root so 'tests.mcp_server' is importable
+    project_root = str(SERVER_HELPER.parent.parent)
 
-def _run_streamable_http_server(port: int, stop_event: threading.Event) -> None:
-    """Serve the test MCP server over Streamable HTTP on the given port."""
     proc = subprocess.Popen(
         [sys.executable, str(SERVER_HELPER), str(port)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=project_root,
     )
-    try:
-        stop_event.wait()
-    finally:
-        proc.kill()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-        # On Windows, killing a process does not always release its TCP port
-        # immediately. Give the OS time to close the socket before the next
-        # test tries to bind to the same port range.
-        time.sleep(2.0)
+    return proc
 
 
-async def _wait_for_http_server(port: int, timeout: float = 10.0) -> str:
-    """Wait for the Streamable HTTP server to accept connections, return base URL."""
+async def _wait_for_server_ready(port: int, timeout: float = 15.0) -> None:
+    """Wait for the Streamable HTTP server to accept connections."""
     deadline = asyncio.get_event_loop().time() + timeout
     while asyncio.get_event_loop().time() < deadline:
         try:
-            urllib.request.urlopen(f"http://127.0.0.1:{port}/mcp", timeout=0.5)
-            return f"http://127.0.0.1:{port}"
-        except urllib.error.HTTPError:
-            # Any HTTP response (including 405/406) means the server is up
-            return f"http://127.0.0.1:{port}"
+            # Try to connect to the MCP endpoint.
+            # Accept any HTTP response (including 406) as "server is up".
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/mcp", timeout=1.0)
+            except urllib.error.HTTPError:
+                # Any HTTP response means server is running
+                pass
+            return
         except Exception:
-            await asyncio.sleep(0.05)
-    raise RuntimeError(f"Streamable HTTP server did not start on port {port}")
+            await asyncio.sleep(0.1)
+    raise RuntimeError(f"Server did not become ready on port {port} within {timeout}s")
 
 
 @pytest.mark.asyncio
 async def test_streamable_http_startup_and_capability_discovery():
-    port = _find_free_port()
-    stop_event = threading.Event()
-    thread = threading.Thread(
-        target=_run_streamable_http_server, args=(port, stop_event), daemon=True
-    )
-    thread.start()
+    # Get an ephemeral port from the OS
+    port = _get_ephemeral_port()
+
+    # Start server subprocess
+    proc = await _run_streamable_http_server(port)
+
+    # Give server time to start
+    await asyncio.sleep(2.0)
+
+    # Check if process is still alive
+    if proc.poll() is not None:
+        stdout, stderr = proc.communicate()
+        raise RuntimeError(
+            f"Server process died: stdout={stdout.decode()}, stderr={stderr.decode()}"
+        )
+
+    # Wait for server to be ready (poll HTTP endpoint)
+    await _wait_for_server_ready(port)
+
     try:
         client = MCPClient(timeout_seconds=15)
         async with client.connect_streamable_http(
@@ -377,18 +388,26 @@ async def test_streamable_http_startup_and_capability_discovery():
             names = {t.name for t in info.tools}
             assert {"echo", "add", "get_test_status", "return_structured_data"} <= names
     finally:
-        stop_event.set()
-        thread.join(timeout=5)
+        # Graceful shutdown
+        proc.terminate()
+        try:
+            await asyncio.wait_for(
+                asyncio.get_event_loop().run_in_executor(None, proc.wait),
+                timeout=5.0,
+            )
+        except asyncio.TimeoutError:
+            proc.kill()
+            await asyncio.get_event_loop().run_in_executor(None, proc.wait)
 
 
 @pytest.mark.asyncio
 async def test_streamable_http_tool_invocation():
-    port = _find_free_port()
-    stop_event = threading.Event()
-    thread = threading.Thread(
-        target=_run_streamable_http_server, args=(port, stop_event), daemon=True
-    )
-    thread.start()
+    port = _get_ephemeral_port()
+
+    proc = await _run_streamable_http_server(port)
+
+    await _wait_for_server_ready(port)
+
     try:
         client = MCPClient(timeout_seconds=15)
         async with client.connect_streamable_http(
@@ -399,18 +418,25 @@ async def test_streamable_http_tool_invocation():
             result = await client.call_tool("add", {"a": 2, "b": 3})
             assert result is not None
     finally:
-        stop_event.set()
-        thread.join(timeout=5)
+        proc.terminate()
+        try:
+            await asyncio.wait_for(
+                asyncio.get_event_loop().run_in_executor(None, proc.wait),
+                timeout=5.0,
+            )
+        except asyncio.TimeoutError:
+            proc.kill()
+            await asyncio.get_event_loop().run_in_executor(None, proc.wait)
 
 
 @pytest.mark.asyncio
 async def test_streamable_http_invalid_tool_arguments():
-    port = _find_free_port()
-    stop_event = threading.Event()
-    thread = threading.Thread(
-        target=_run_streamable_http_server, args=(port, stop_event), daemon=True
-    )
-    thread.start()
+    port = _get_ephemeral_port()
+
+    proc = await _run_streamable_http_server(port)
+
+    await _wait_for_server_ready(port)
+
     try:
         client = MCPClient(timeout_seconds=15)
         async with client.connect_streamable_http(
@@ -420,5 +446,12 @@ async def test_streamable_http_invalid_tool_arguments():
             result2 = await client.call_tool("echo", {"message": "still-alive"})
             assert result2 is not None
     finally:
-        stop_event.set()
-        thread.join(timeout=5)
+        proc.terminate()
+        try:
+            await asyncio.wait_for(
+                asyncio.get_event_loop().run_in_executor(None, proc.wait),
+                timeout=5.0,
+            )
+        except asyncio.TimeoutError:
+            proc.kill()
+            await asyncio.get_event_loop().run_in_executor(None, proc.wait)

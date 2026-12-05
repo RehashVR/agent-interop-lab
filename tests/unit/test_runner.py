@@ -7,7 +7,12 @@ from unittest.mock import patch
 import pytest
 
 import agent_interop_lab.core.runner as runner_mod
-from agent_interop_lab.adapters.base import Adapter, AdapterResult
+from agent_interop_lab.adapters.base import (
+    Adapter,
+    AdapterResult,
+    AgentExecutionResult,
+    AgentRunRequest,
+)
 
 
 class FakeAdapter(Adapter):
@@ -21,6 +26,21 @@ class FakeAdapter(Adapter):
 
     async def run(self, prompt: str, timeout_seconds: int) -> AdapterResult:
         return self._result
+
+    async def run_request(self, request: AgentRunRequest) -> AgentExecutionResult:
+        return AgentExecutionResult(
+            agent=self.name,
+            exit_code=self._result.exit_code or 0,
+            session_id=None,
+            assistant_response_status="received" if self._result.output else "not_received",
+            assistant_response=self._result.output or None,
+            duration_seconds=self._result.duration_seconds,
+            provider_event_count=0,
+            tool_invocations=[],
+            diagnostics={},
+            status="success" if self._result.error is None else "error",
+            raw_events=[],
+        )
 
 
 def _write_workflow(tmp_path, text):

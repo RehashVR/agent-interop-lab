@@ -9,25 +9,34 @@ Streamable HTTP using uvicorn on the specified port.
 
 from __future__ import annotations
 
-import importlib.util
+import argparse
 import sys
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location(
-    "agent_interop_test_server",
-    Path(__file__).resolve().parents[1] / "mcp_server" / "test_server.py",
-)
-server_module = importlib.util.module_from_spec(spec)
-assert spec and spec.loader
-spec.loader.exec_module(server_module)
-server = server_module.server
+# Add the current directory to sys.path so 'tests' is importable
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-import uvicorn  # noqa: E402
+import uvicorn
+from tests.mcp_server.server_fixture import server
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("port", type=int, help="Port to listen on")
+    args = parser.parse_args()
+
+    app = server.streamable_http_app()
+
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=args.port,
+        log_level="error",
+        lifespan="on",
+    )
+    server_instance = uvicorn.Server(config)
+    server_instance.run()
+
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print("Usage: python run_mcp_http_server.py <port>", file=sys.stderr)
-        sys.exit(1)
-    port = int(sys.argv[1])
-    app = server.streamable_http_app()
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
+    main()
