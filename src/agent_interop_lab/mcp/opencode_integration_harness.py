@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,23 @@ from ..core.config import AppConfig
 from ..mcp.client import MCPClient
 from ..mcp.schemas import StdioServerConfig
 from ..security.execution import parse_ndjson_events, resolve_opencode_executable
+from ..security.redaction import redact
+
+# Monotonic counter for generating unique IDs when time.time_ns() returns
+# the same value in rapid succession.
+_id_counter = 0
+
+
+def _next_unique_id(prefix: str) -> str:
+    """Generate a unique ID with the given prefix.
+
+    Uses time.time_ns() combined with a monotonic counter to ensure
+    uniqueness even when called rapidly in the same event loop tick.
+    """
+    global _id_counter  # noqa: PLW0603
+    _id_counter += 1
+    return f"{prefix}_{time.time_ns()}_{_id_counter}"
+
 
 #: MCP server name used for the record test server in project config.
 RECORD_SERVER_NAME = "agent-interop-record-server"
@@ -55,6 +73,41 @@ LIVE_OPENCODE_ENV = "INTEROP_LIVE_OPENCODE"
 
 #: Second authorization gate.
 LIVE_ALLOW_MODEL_CALL_ENV = "INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL"
+
+
+@dataclass(frozen=True)
+class TestSpec:
+    """Single authoritative test specification for OpenCode-MCP interop.
+
+    All parties (agent task, MCP tool invocation, server record creation,
+    independent verification, final report) use the exact same values from
+    this specification. No identifiers or payloads are generated independently
+    in separate layers.
+    """
+
+    __test__ = False  # Prevent pytest from collecting this dataclass as a test class
+
+    execution_id: str
+    record_id: str
+    expected_payload: dict[str, Any]
+    tool_name: str = "create_test_record"
+    milestone: str = "M2.4"
+
+    @property
+    def task(self) -> str:
+        """Build the OpenCode task string from this spec.
+
+        The agent is instructed to use the exact identifiers and payload
+        defined in this specification, ensuring correlation between the
+        task, the MCP invocation, the server record, and verification.
+        """
+        payload_json = json.dumps(self.expected_payload)
+        return (
+            f"Use the {self.tool_name} tool to create a test record with the "
+            f"following exact arguments: "
+            f'execution_id="{self.execution_id}", record_id="{self.record_id}", '
+            f"payload={payload_json}"
+        )
 
 
 class ModelNotConfiguredError(RuntimeError):
@@ -309,23 +362,48 @@ class MCPIntegrationHarness:
 
     Live execution requires explicit model configuration and both
     authorization flags; neither is optional.
-    """
 
-    _id_counter: int = 0
+    The harness uses a single authoritative :class:`TestSpec` for execution_id,
+    record_id, expected_payload, and tool_name. All parties - the agent task,
+    the MCP tool invocation, the server record, and independent verification -
+    use the same values from this specification.
+    """
 
     def __init__(
         self,
         temp_project: Path | None = None,
+        test_spec: TestSpec | None = None,
         execution_id: str | None = None,
         record_id: str | None = None,
         server_script: Path | None = None,
     ) -> None:
         self.temp_project = temp_project or Path(tempfile.mkdtemp(prefix="agent_interop_m22_"))
-        _counter = getattr(MCPIntegrationHarness, "_id_counter", 0)
-        MCPIntegrationHarness._id_counter = _counter + 1
-        self.execution_id = execution_id or f"exec_{time.time_ns()}_{_counter}"
-        self.record_id = record_id or f"rec_{time.time_ns()}_{_counter}"
-        self.run_id = f"run_{time.time_ns()}_{_counter}"
+        self.test_spec = test_spec or TestSpec(
+            execution_id=execution_id or _next_unique_id("exec"),
+            record_id=record_id or _next_unique_id("rec"),
+            expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+        )
+        # Allow execution_id/record_id kwargs to override test_spec values
+        if execution_id:
+            self.test_spec = TestSpec(
+                execution_id=execution_id,
+                record_id=self.test_spec.record_id,
+                expected_payload=self.test_spec.expected_payload,
+                tool_name=self.test_spec.tool_name,
+                milestone=self.test_spec.milestone,
+            )
+        if record_id:
+            self.test_spec = TestSpec(
+                execution_id=self.test_spec.execution_id,
+                record_id=record_id,
+                expected_payload=self.test_spec.expected_payload,
+                tool_name=self.test_spec.tool_name,
+                milestone=self.test_spec.milestone,
+            )
+        self.execution_id = self.test_spec.execution_id
+        self.record_id = self.test_spec.record_id
+        self.tool_name = self.test_spec.tool_name
+        self.run_id = _next_unique_id("run")
         self._persistent_run_dir: Path | None = None
         self.server_script = (
             server_script
@@ -346,6 +424,21 @@ class MCPIntegrationHarness:
         if self._temp_storage_dir is None:
             raise RuntimeError("Storage directory not initialized")
         return self._temp_storage_dir / f"{rid}.json"
+
+    def _field_matches(self, record: dict[str, Any], key: str, expected: Any) -> bool:
+        """Check if a record field matches the expected value."""
+        return bool(record.get(key) == expected)
+
+    def _timestamp_is_valid(self, record: dict[str, Any]) -> bool:
+        """Check if the record has a valid ISO 8601 timestamp."""
+        ts = record.get("timestamp")
+        if not isinstance(ts, str) or not ts:
+            return False
+        try:
+            datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            return True
+        except ValueError:
+            return False
 
     def verify_record(
         self,
@@ -368,8 +461,10 @@ class MCPIntegrationHarness:
             "execution_id": eid,
             "record_id": rid,
             "record_exists": record_path.is_file(),
+            "record_id_matches": False,
             "payload_matches": False,
             "tool_invocation_recorded": False,
+            "timestamp_valid": False,
             "verification_passed": False,
         }
 
@@ -382,29 +477,33 @@ class MCPIntegrationHarness:
 
             verification["recorded_data"] = record
 
-            if record.get("execution_id") == eid:
-                verification["execution_id_matches"] = True
-            else:
-                verification["execution_id_matches"] = False
+            # Record ID match: compare the ID used to locate the file with
+            # the ID stored inside the record (explicit correlation).
+            verification["record_id_matches"] = self._field_matches(record, "record_id", rid)
+            verification["execution_id_matches"] = self._field_matches(record, "execution_id", eid)
 
             if expected_payload is not None:
-                if record.get("payload") == expected_payload:
-                    verification["payload_matches"] = True
-                else:
-                    verification["payload_matches"] = False
+                verification["payload_matches"] = self._field_matches(
+                    record, "payload", expected_payload
+                )
+                if not verification["payload_matches"]:
                     verification["expected"] = expected_payload
                     verification["actual"] = record.get("payload")
             else:
                 verification["payload_matches"] = True
 
-            if record.get("tool_name") == "create_test_record":
-                verification["tool_invocation_recorded"] = True
+            verification["tool_invocation_recorded"] = self._field_matches(
+                record, "tool_name", self.tool_name
+            )
+            verification["timestamp_valid"] = self._timestamp_is_valid(record)
 
             verification["verification_passed"] = (
                 verification["record_exists"]
+                and verification["record_id_matches"]
                 and verification["execution_id_matches"]
                 and verification["payload_matches"]
                 and verification["tool_invocation_recorded"]
+                and verification["timestamp_valid"]
             )
 
         except (OSError, json.JSONDecodeError) as exc:
@@ -626,30 +725,105 @@ class _ReportData:
     provider_readiness: dict[str, Any]
 
 
+def _redact_stdout_stderr(stdout: str, stderr: str) -> tuple[str, str]:
+    """Redact sensitive values from stdout/stderr for persisted reports.
+
+    Only redacts values supplied at runtime via credential env var patterns.
+    Never hardcodes API keys or provider credentials.
+    """
+    # Collect credential-looking env var values to redact from output
+    secrets: list[str] = []
+    for key, value in os.environ.items():
+        if value and any(
+            p in key.upper() for p in ("API_KEY", "SECRET", "TOKEN", "PASSWORD", "CREDENTIAL")
+        ):
+            secrets.append(value)
+
+    return redact(stdout, secrets), redact(stderr, secrets)
+
+
 def _build_report(data: _ReportData) -> dict[str, Any]:
-    """Build the M2.2 integration report dict."""
+    """Build the M2.2 integration report dict.
+
+    The report exposes distinct, separately-represented evidence:
+
+    - MCP server capability discovery (server_tools_available)
+    - Agent-observed tool invocation (tool_calls_found / tools_discovered_by_agent)
+    - Actual tool name and invocation arguments (tool_calls_found entries)
+    - Invocation correlation identifiers (execution_id, record_id)
+    - OpenCode process exit status (open_code_exit_code)
+    - MCP server execution result (tool_result / recorded_data)
+    - Independently inspected persistent record (verification.recorded_data)
+    - Execution ID match (verification.execution_id_matches)
+    - Record ID match (verification.record_id_matches)
+    - Payload match (verification.payload_matches)
+    - Tool name match (verification.tool_invocation_recorded)
+    - Timestamp validity (verification.timestamp_valid)
+    - Configuration isolation result (config_isolation)
+
+    Overall PASS requires ALL mandatory evidence; missing evidence results
+    in FAIL or UNVERIFIED.
+    """
     tool_invocation_observed = len(data.tool_calls_found) > 0
+    verification = data.verification
+
+    # Strict PASS/FAIL semantics: all mandatory evidence must be present.
+    mandatory_passed = (
+        data.proc_returncode == 0
+        and tool_invocation_observed
+        and verification.get("record_exists", False)
+        and verification.get("execution_id_matches", False)
+        and verification.get("record_id_matches", False)
+        and verification.get("payload_matches", False)
+        and verification.get("tool_invocation_recorded", False)
+        and verification.get("timestamp_valid", False)
+        and data.isolation.get("record_server_configured", False)
+        and not data.isolation.get("global_servers_leaked", True)
+        and verification.get("verification_passed", False)
+    )
+
+    overall_status = "PASS" if mandatory_passed else "FAIL"
+
+    # Redact stdout/stderr before persisting
+    stdout_redacted, stderr_redacted = _redact_stdout_stderr(data.raw_stdout, data.raw_stderr)
+
     return {
         "agent": "OpenCode",
         "protocol": "MCP / STDIO",
         "execution_id": data.harness.execution_id,
+        "record_id": data.harness.record_id,
         "run_id": data.harness.run_id,
+        "tool_name": data.harness.tool_name,
         "agent_response": "RECEIVED" if data.raw_stdout else "FAILED",
         "tool_invocation": ("OBSERVED" if tool_invocation_observed else "NOT OBSERVED"),
-        "tool_result": data.verification.get("recorded_data"),
+        "tool_result": verification.get("recorded_data"),
         "independent_verification": (
-            "PASSED" if data.verification["verification_passed"] else "FAILED"
+            "PASSED" if verification.get("verification_passed") else "FAILED"
         ),
-        "overall_status": ("PASS" if data.verification["verification_passed"] else "FAIL"),
+        "overall_status": overall_status,
         "open_code_exit_code": data.proc_returncode,
         # Server capability discovery (NOT agent discovery):
         "server_tools_available": data.server_tool_names,
         # Actual agent tool discovery (from NDJSON events):
         "tool_calls_found": data.tool_calls_found,
         "tools_discovered_by_agent": [tc["name"] for tc in data.tool_calls_found],
-        "raw_stdout": data.raw_stdout,
-        "stderr": data.raw_stderr,
+        # Correlation identifiers:
+        "execution_id_match": verification.get("execution_id_matches", False),
+        "record_id_match": verification.get("record_id_matches", False),
+        # Payload and tool name verification:
+        "payload_match": verification.get("payload_matches", False),
+        "tool_name_match": verification.get("tool_invocation_recorded", False),
+        "timestamp_valid": verification.get("timestamp_valid", False),
+        # Redacted stdout/stderr (no raw sensitive values persisted):
+        "stdout_redacted": stdout_redacted,
+        "stderr_redacted": stderr_redacted,
+        "stdout_bytes": len(stdout_redacted or ""),
+        "stderr_bytes": len(stderr_redacted or ""),
         "config_isolation": data.isolation,
+        "config_isolation_verified": (
+            data.isolation.get("record_server_configured", False)
+            and not data.isolation.get("global_servers_leaked", True)
+        ),
         # Model and provider information:
         "model": data.model,
         "model_validation": data.model_validation,
@@ -659,16 +833,22 @@ def _build_report(data: _ReportData) -> dict[str, Any]:
 
 
 async def run_m22_integration_harness(
-    task: str,
+    test_spec: TestSpec,
     model: str | None = None,
     auto_approve: bool = False,
     timeout_seconds: int = 60,
 ) -> dict[str, Any]:
     """Run the full M2.2 integration harness.
 
-    Creates a temporary project, starts the MCP test server, launches
-    an actual OpenCode CLI session with the given task, and performs
-    independent verification of the side effects.
+    Creates a temporary project, configures the local MCP test server,
+    connects via MCPClient, launches an actual OpenCode CLI session with
+    the given task, and performs independent verification of the side
+    effects.
+
+    Uses a single authoritative :class:`TestSpec` for execution_id,
+    record_id, expected_payload, and tool_name. All parties - the agent
+    task, the MCP tool invocation, the server record, and independent
+    verification - use the exact same values from this specification.
 
     Requires explicit model configuration (via ``model`` argument or
     ``INTEROP_OPENCODE_MODEL`` env var). Never falls back to a global default.
@@ -688,7 +868,7 @@ async def run_m22_integration_harness(
     # --- Step 4: Verify provider and credentials ---
     provider_readiness = verify_provider_and_credentials(resolved_model)
 
-    harness = MCPIntegrationHarness()
+    harness = MCPIntegrationHarness(test_spec=test_spec)
 
     # Create temp project directory
     harness.temp_project.mkdir(parents=True, exist_ok=True)
@@ -697,7 +877,10 @@ async def run_m22_integration_harness(
     harness._temp_storage_dir = harness.temp_project / "interop_runs"
     harness._temp_storage_dir.mkdir(parents=True, exist_ok=True)
 
-    # Environment variable for test directory
+    # Save and set AGENT_INTEROP_TEST_DIR for the test directory.
+    # The value is restored in the finally block to prevent leaking into
+    # the parent process after the harness finishes.
+    previous_test_dir = os.environ.get("AGENT_INTEROP_TEST_DIR")
     os.environ["AGENT_INTEROP_TEST_DIR"] = str(harness._temp_storage_dir)
 
     # Write project-level OpenCode config for configuration isolation.
@@ -708,18 +891,11 @@ async def run_m22_integration_harness(
     config_path = harness.temp_project / "opencode.jsonc"
     verify_effective_config_selects_model(config_path, resolved_model)
 
-    # Spawn the MCP test server
-    harness.mcp_proc = subprocess.Popen(
-        [sys.executable, str(harness.server_script)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=dict(os.environ),
-    )
-    await asyncio.sleep(0.5)  # Give server time to start
-
     try:
-        # Connect MCP client over STDIO using the existing connect_stdio context manager
+        # Connect MCP client over STDIO using the existing connect_stdio
+        # context manager. MCPClient spawns its own MCP server subprocess
+        # for capability discovery; the harness does NOT spawn a separate
+        # redundant MCP server process.
         client = MCPClient(timeout_seconds=30)
         config = StdioServerConfig(command=sys.executable, args=[str(harness.server_script)])
         async with client.connect_stdio(config, allow_subprocess=True):
@@ -739,7 +915,7 @@ async def run_m22_integration_harness(
                 "json",
                 "--model",
                 resolved_model,
-                task,
+                test_spec.task,
             ]
             if auto_approve:
                 cmd.append("--auto")
@@ -759,7 +935,7 @@ async def run_m22_integration_harness(
 
             # --- Independent verification: inspect persistent test store ---
             verification = harness.verify_record(
-                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.2"}
+                expected_payload=test_spec.expected_payload,
             )
 
             report = _build_report(
@@ -783,7 +959,14 @@ async def run_m22_integration_harness(
 
             return report
     finally:
-        # Clean up: terminate MCP server
+        # Restore AGENT_INTEROP_TEST_DIR even after exceptions.
+        if previous_test_dir is None:
+            os.environ.pop("AGENT_INTEROP_TEST_DIR", None)
+        else:
+            os.environ["AGENT_INTEROP_TEST_DIR"] = previous_test_dir
+        # Clean up: terminate any MCP server process started by the harness.
+        # (MCPClient.connect_stdio manages its own subprocess lifecycle via
+        # its context manager, so harness.mcp_proc is no longer used.)
         if harness.mcp_proc:
             harness.mcp_proc.terminate()
             try:
@@ -843,6 +1026,7 @@ __all__ = [
     "ModelNotConfiguredError",
     "ModelValidationError",
     "ProviderNotReadyError",
+    "TestSpec",
     "_build_project_opencode_config",
     "_extract_agent_tool_calls",
     "_is_live_authorized",

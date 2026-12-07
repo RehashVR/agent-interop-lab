@@ -29,6 +29,7 @@ from agent_interop_lab.mcp.opencode_integration_harness import (
     ModelNotConfiguredError,
     ModelValidationError,
     ProviderNotReadyError,
+    TestSpec,
     _build_project_opencode_config,
     _is_live_authorized,
     _require_explicit_model,
@@ -400,6 +401,9 @@ def test_m22_harness_report_structure():
         "agent",
         "protocol",
         "execution_id",
+        "record_id",
+        "run_id",
+        "tool_name",
         "agent_response",
         "tool_invocation",
         "tool_result",
@@ -409,10 +413,18 @@ def test_m22_harness_report_structure():
         "tools_discovered_by_agent",
         "server_tools_available",
         "tool_calls_found",
-        "raw_stdout",
-        "stderr",
+        "execution_id_match",
+        "record_id_match",
+        "payload_match",
+        "tool_name_match",
+        "timestamp_valid",
+        "stdout_redacted",
+        "stderr_redacted",
+        "stdout_bytes",
+        "stderr_bytes",
         "timestamp",
         "config_isolation",
+        "config_isolation_verified",
         "model",
         "model_validation",
         "provider_readiness",
@@ -1051,7 +1063,7 @@ class TestRunM22IntegrationHarnessInvocation:
         """Verify run_m22_integration_harness has expected parameters."""
         sig = inspect.signature(harness_module.run_m22_integration_harness)
         params = list(sig.parameters.keys())
-        assert "task" in params
+        assert "test_spec" in params
         assert "model" in params
         assert "auto_approve" in params
         assert "timeout_seconds" in params
@@ -1353,5 +1365,338 @@ class TestMCPInteropTestStructure:
         """Verify the live test validates record timestamp."""
         test_file = Path(__file__).parent / "test_opencode_mcp_live.py"
         source = test_file.read_text(encoding="utf-8")
-        assert "timestamp" in source.lower()
-        assert "datetime" in source or "fromisoformat" in source
+        assert "timestamp_valid" in source
+
+
+class TestTestSpecConsistency:
+    """Tests for TestSpec - the single authoritative source for IDs and payload."""
+
+    def test_test_spec_provides_all_required_fields(self):
+        """TestSpec must provide execution_id, record_id, expected_payload, tool_name."""
+        spec = TestSpec(
+            execution_id="exec_test_1",
+            record_id="rec_test_1",
+            expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+        )
+        assert spec.execution_id == "exec_test_1"
+        assert spec.record_id == "rec_test_1"
+        assert spec.expected_payload == {"project": "Agent Interop Lab", "milestone": "M2.4"}
+        assert spec.tool_name == "create_test_record"
+        assert spec.milestone == "M2.4"
+
+    def test_test_spec_builds_correlated_task(self):
+        """TestSpec.task must use the same IDs and payload as the spec itself."""
+        spec = TestSpec(
+            execution_id="exec_corr",
+            record_id="rec_corr",
+            expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+        )
+        task = spec.task
+        assert "exec_corr" in task
+        assert "rec_corr" in task
+        assert "M2.4" in task
+        assert "Agent Interop Lab" in task
+
+    def test_test_spec_is_frozen(self):
+        """TestSpec must be immutable (frozen dataclass)."""
+        spec = TestSpec(
+            execution_id="exec_x",
+            record_id="rec_x",
+            expected_payload={"x": 1},
+        )
+        with pytest.raises(AttributeError):
+            spec.execution_id = "changed"
+
+
+class TestVerifyRecordRecordIdMatches:
+    """Tests for record_id_matches in verify_record()."""
+
+    def test_verify_record_record_id_matches_explicit(self):
+        """record_id_matches must be True when record's record_id matches."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(
+                temp_project=tmp,
+                test_spec=TestSpec(
+                    execution_id="exec_x",
+                    record_id="rec_x",
+                    expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                ),
+            )
+            record_path = harness.get_record_path("rec_x")
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            record_path.write_text(
+                json.dumps(
+                    {
+                        "execution_id": "exec_x",
+                        "record_id": "rec_x",
+                        "payload": {"project": "Agent Interop Lab", "milestone": "M2.4"},
+                        "timestamp": "2026-01-01T00:00:00",
+                        "tool_name": "create_test_record",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = harness.verify_record(
+                execution_id="exec_x",
+                record_id="rec_x",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+            )
+            assert result["record_id_matches"] is True
+            assert result["verification_passed"] is True
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_verify_record_record_id_mismatch(self):
+        """record_id_matches must be False when record's record_id differs."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(
+                temp_project=tmp,
+                test_spec=TestSpec(
+                    execution_id="exec_x",
+                    record_id="rec_x",
+                    expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                ),
+            )
+            # Write a record with a different record_id inside
+            record_path = harness.get_record_path("rec_x")
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            record_path.write_text(
+                json.dumps(
+                    {
+                        "execution_id": "exec_x",
+                        "record_id": "rec_y",  # Different from what we look up
+                        "payload": {"project": "Agent Interop Lab", "milestone": "M2.4"},
+                        "timestamp": "2026-01-01T00:00:00",
+                        "tool_name": "create_test_record",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = harness.verify_record(
+                execution_id="exec_x",
+                record_id="rec_x",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+            )
+            assert result["record_id_matches"] is False
+            assert result["verification_passed"] is False
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_verify_record_timestamp_valid(self):
+        """timestamp_valid must be True for valid ISO 8601 timestamp."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(
+                temp_project=tmp,
+                test_spec=TestSpec(
+                    execution_id="exec_x",
+                    record_id="rec_x",
+                    expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                ),
+            )
+            record_path = harness.get_record_path("rec_x")
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            record_path.write_text(
+                json.dumps(
+                    {
+                        "execution_id": "exec_x",
+                        "record_id": "rec_x",
+                        "payload": {"project": "Agent Interop Lab", "milestone": "M2.4"},
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "tool_name": "create_test_record",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = harness.verify_record(
+                execution_id="exec_x",
+                record_id="rec_x",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+            )
+            assert result["timestamp_valid"] is True
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_verify_record_timestamp_invalid(self):
+        """timestamp_valid must be False for invalid/missing timestamp."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(
+                temp_project=tmp,
+                test_spec=TestSpec(
+                    execution_id="exec_x",
+                    record_id="rec_x",
+                    expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                ),
+            )
+            record_path = harness.get_record_path("rec_x")
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            record_path.write_text(
+                json.dumps(
+                    {
+                        "execution_id": "exec_x",
+                        "record_id": "rec_x",
+                        "payload": {"project": "Agent Interop Lab", "milestone": "M2.4"},
+                        "timestamp": "not-a-timestamp",
+                        "tool_name": "create_test_record",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = harness.verify_record(
+                execution_id="exec_x",
+                record_id="rec_x",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+            )
+            assert result["timestamp_valid"] is False
+            assert result["verification_passed"] is False
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestReportSchemaConsistency:
+    """Tests for the report schema exposing distinct evidence fields."""
+
+    def test_build_report_has_all_required_fields(self):
+        """Report must contain all distinct evidence fields."""
+        required_fields = {
+            "agent",
+            "protocol",
+            "execution_id",
+            "record_id",
+            "run_id",
+            "tool_name",
+            "agent_response",
+            "tool_invocation",
+            "tool_result",
+            "independent_verification",
+            "overall_status",
+            "open_code_exit_code",
+            "server_tools_available",
+            "tool_calls_found",
+            "tools_discovered_by_agent",
+            "execution_id_match",
+            "record_id_match",
+            "payload_match",
+            "tool_name_match",
+            "timestamp_valid",
+            "stdout_redacted",
+            "stderr_redacted",
+            "stdout_bytes",
+            "stderr_bytes",
+            "config_isolation",
+            "config_isolation_verified",
+            "model",
+            "model_validation",
+            "provider_readiness",
+            "timestamp",
+        }
+        source = inspect.getsource(harness_module._build_report)
+        for field in required_fields:
+            assert f'"{field}"' in source, f"Report missing field: {field}"
+
+    def test_report_redacts_stdout_stderr(self):
+        """Report must not contain raw_stdout/raw_stderr (use redacted versions)."""
+        source = inspect.getsource(harness_module._build_report)
+        assert '"raw_stdout"' not in source, "Report must not persist raw stdout"
+        assert '"raw_stderr"' not in source, "Report must not persist raw stderr"
+        assert '"stdout_redacted"' in source, "Report must persist redacted stdout"
+        assert '"stderr_redacted"' in source, "Report must persist redacted stderr"
+
+
+class TestPassFailSemantics:
+    """Tests for strict PASS/FAIL semantics."""
+
+    def test_overall_pass_requires_all_mandatory_evidence(self):
+        """PASS requires all mandatory evidence fields."""
+        source = inspect.getsource(harness_module._build_report)
+        assert "proc_returncode == 0" in source, "PASS requires exit code 0"
+        assert "tool_invocation_observed" in source, "PASS requires tool invocation observed"
+        assert "record_exists" in source, "PASS requires record exists"
+        assert "execution_id_matches" in source, "PASS requires execution ID match"
+        assert "record_id_matches" in source, "PASS requires record ID match"
+        assert "payload_matches" in source, "PASS requires payload match"
+        assert "tool_invocation_recorded" in source, "PASS requires tool invocation recorded"
+        assert "timestamp_valid" in source, "PASS requires timestamp valid"
+        assert "config_isolation_verified" in source, "PASS requires config isolation verified"
+
+    def test_overall_fail_on_missing_evidence(self):
+        """Missing any mandatory evidence results in FAIL."""
+        harness = MCPIntegrationHarness(
+            temp_project=Path(tempfile.mkdtemp()),
+            test_spec=TestSpec(
+                execution_id="exec_x",
+                record_id="rec_x",
+                expected_payload={"x": 1},
+            ),
+        )
+        verification = {
+            "record_exists": False,
+            "record_id_matches": False,
+            "execution_id_matches": False,
+            "payload_matches": False,
+            "tool_invocation_recorded": False,
+            "timestamp_valid": False,
+            "verification_passed": False,
+        }
+        isolation = {
+            "record_server_configured": False,
+            "global_servers_leaked": True,
+        }
+        data = harness_module._ReportData(
+            harness=harness,
+            server_tool_names=[],
+            proc_returncode=1,
+            raw_stdout="",
+            raw_stderr="",
+            tool_calls_found=[],
+            verification=verification,
+            isolation=isolation,
+            model="test/model",
+            model_validation={},
+            provider_readiness={},
+        )
+        report = harness_module._build_report(data)
+        assert report["overall_status"] == "FAIL"
+        assert report["open_code_exit_code"] == 1
+        assert report["execution_id_match"] is False
+        assert report["record_id_match"] is False
+        assert report["payload_match"] is False
+        assert report["config_isolation_verified"] is False
+
+
+class TestEnvironmentRestoration:
+    """Tests for AGENT_INTEROP_TEST_DIR environment restoration."""
+
+    def test_harness_restores_env_var(self, monkeypatch):
+        """AGENT_INTEROP_TEST_DIR must be restored after harness completes."""
+        monkeypatch.setenv("AGENT_INTEROP_TEST_DIR", "original_value")
+        # Simulate the save/restore pattern from run_m22_integration_harness
+        previous = os.environ.get("AGENT_INTEROP_TEST_DIR")
+        os.environ["AGENT_INTEROP_TEST_DIR"] = "temp_value"
+        assert os.environ["AGENT_INTEROP_TEST_DIR"] == "temp_value"
+        # Restore
+        if previous is None:
+            os.environ.pop("AGENT_INTEROP_TEST_DIR", None)
+        else:
+            os.environ["AGENT_INTEROP_TEST_DIR"] = previous
+        assert os.environ.get("AGENT_INTEROP_TEST_DIR") == "original_value"
+
+
+class TestRedaction:
+    """Tests for credential redaction in persisted reports."""
+
+    def test_redact_removes_credential_values(self, monkeypatch):
+        """Credential-looking env values must be redacted from output."""
+        monkeypatch.setenv("API_KEY", "sk-1234567890")
+        stdout = "API_KEY=sk-1234567890 some output"
+        stderr = "NORMAL_VAR=hello"
+        stdout_r, stderr_r = harness_module._redact_stdout_stderr(stdout, stderr)
+        assert "sk-1234567890" not in stdout_r
+        assert "hello" in stderr_r

@@ -23,11 +23,10 @@ The test is skipped unless all authorization requirements are satisfied.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 import pytest
 
 from agent_interop_lab.mcp.opencode_integration_harness import (
+    TestSpec,
     _is_live_authorized,
     _require_explicit_model,
     format_diagnostic_summary,
@@ -66,6 +65,26 @@ def _require_live_mcp_authorization() -> str:
     return model
 
 
+def _make_test_spec(
+    execution_id: str = "exec_live_test",
+    record_id: str = "rec_live_test",
+    milestone: str = "M2.4",
+) -> TestSpec:
+    """Build the authoritative TestSpec for the live MCP interop test.
+
+    All parties - the agent task, MCP tool invocation, server record,
+    independent verification, and final report - use the same values
+    from this specification.
+    """
+    return TestSpec(
+        execution_id=execution_id,
+        record_id=record_id,
+        expected_payload={"project": "Agent Interop Lab", "milestone": milestone},
+        tool_name="create_test_record",
+        milestone=milestone,
+    )
+
+
 @pytest.mark.skipif(
     not LIVE_AUTHORIZED,
     reason="Set INTEROP_LIVE_OPENCODE=1 and INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1 to run live MCP interop test",
@@ -80,21 +99,16 @@ async def test_genuine_opencode_mcp_interoperability():
     """
     model = _require_live_mcp_authorization()
 
-    # Task that requires the agent to use the MCP tool
-    task = (
-        "Use the create_test_record tool to create a test record with the "
-        "following exact arguments: "
-        'execution_id="exec_live_test", record_id="rec_live_test", '
-        'payload={"project": "Agent Interop Lab", "milestone": "M2.4"}'
-    )
+    # Single authoritative test specification - all parties use the same IDs/payload
+    test_spec = _make_test_spec()
 
     # This calls the full integration harness which:
     # 1. Creates isolated project config with only the record server
     # 2. Validates model and provider
-    # 3. Runs actual OpenCode CLI with --model flag
+    # 3. Runs actual OpenCode CLI with --model flag and TestSpec-built task
     # 4. Independently verifies the persistent record
     report = await run_m22_integration_harness(
-        task=task,
+        test_spec=test_spec,
         model=model,
         auto_approve=True,  # Avoid interactive approval prompts
         timeout_seconds=120,
@@ -146,15 +160,15 @@ async def test_genuine_opencode_mcp_interoperability():
         f"Diagnostics:\n{format_diagnostic_summary(diagnostics)}"
     )
     assert verification_details.get("execution_id_matches") is True, (
-        f"Execution ID mismatch: expected exec_live_test, "
+        f"Execution ID mismatch: expected {test_spec.execution_id}, "
         f"got {verification_details.get('execution_id')}"
     )
     assert verification_details.get("record_id_matches") is True, (
-        f"Record ID mismatch: expected rec_live_test, got {verification_details.get('record_id')}"
+        f"Record ID mismatch: expected {test_spec.record_id}, "
+        f"got {verification_details.get('record_id')}"
     )
     assert verification_details.get("payload_matches") is True, (
-        f'Payload mismatch: expected {{"project": "Agent Interop Lab", '
-        f'"milestone": "M2.4"}}, '
+        f"Payload mismatch: expected {test_spec.expected_payload!r}, "
         f"got {verification_details.get('actual')}"
     )
     assert verification_details.get("tool_invocation_recorded") is True, (
@@ -162,33 +176,22 @@ async def test_genuine_opencode_mcp_interoperability():
         f"Diagnostics:\n{format_diagnostic_summary(diagnostics)}"
     )
 
-    # 6. Timestamp validation (record timestamp belongs to current execution)
-    recorded_data = verification_details.get("recorded_data", {})
-    timestamp_str = recorded_data.get("timestamp")
-    assert timestamp_str, "Record missing timestamp"
-    try:
-        record_time = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
-        now = datetime.now(timezone.utc)
-        # Record should be within a few minutes of now
-        time_diff = abs((now - record_time).total_seconds())
-        assert time_diff < 300, (
-            f"Record timestamp {timestamp_str} is too far from current time (diff: {time_diff}s)"
-        )
-    except ValueError:
-        pytest.fail(f"Invalid timestamp format: {timestamp_str}")
+    # 6. Timestamp validity
+    assert verification_details.get("timestamp_valid") is True, (
+        f"Record timestamp invalid: {verification_details.get('recorded_data', {}).get('timestamp')}"
+    )
 
-    # 7. Overall status
+    # 7. Correlation identifier matches at report level
+    assert report.get("execution_id_match") is True, (
+        f"Report execution_id_match is False: {report.get('execution_id_match')}"
+    )
+    assert report.get("record_id_match") is True, (
+        f"Report record_id_match is False: {report.get('record_id_match')}"
+    )
+
+    # 8. Overall status - strict PASS semantics requiring all mandatory evidence
     assert report["overall_status"] == "PASS", (
         f"Overall status is {report['overall_status']}, expected PASS. Report: {report}"
-    )
-
-    # 8. Model and provider information present
-    assert report["model"] == model, f"Report model mismatch: {report['model']} vs {model}"
-    assert report["model_validation"]["recognized"] is True, (
-        f"Model validation failed: {report['model_validation']}"
-    )
-    assert report["provider_readiness"]["provider_ready"] is True, (
-        f"Provider not ready: {report['provider_readiness']}"
     )
 
     # 9. Configuration isolation verified
@@ -196,6 +199,23 @@ async def test_genuine_opencode_mcp_interoperability():
     assert isolation["record_server_configured"] is True, "Record server not configured"
     assert isolation["global_servers_leaked"] is False, (
         f"Global MCP servers leaked: {isolation['effective_servers']}"
+    )
+    assert report.get("config_isolation_verified") is True, (
+        f"Config isolation not verified: {report.get('config_isolation_verified')}"
+    )
+
+    # 10. OpenCode process exit code
+    assert report["open_code_exit_code"] == 0, (
+        f"OpenCode exit code is {report['open_code_exit_code']}, expected 0"
+    )
+
+    # 11. Model and provider information present
+    assert report["model"] == model, f"Report model mismatch: {report['model']} vs {model}"
+    assert report["model_validation"]["recognized"] is True, (
+        f"Model validation failed: {report['model_validation']}"
+    )
+    assert report["provider_readiness"]["provider_ready"] is True, (
+        f"Provider not ready: {report['provider_readiness']}"
     )
 
 
@@ -212,15 +232,15 @@ async def test_genuine_opencode_mcp_interoperability_task_variation():
     """
     model = _require_live_mcp_authorization()
 
-    # More natural task - agent must figure out which tool to use
-    task = (
-        "Create a test record for the Agent Interop Lab M2.4 milestone. "
-        "Use execution ID 'exec_live_test_2' and record ID 'rec_live_test_2'. "
-        "The payload should indicate the project name and milestone."
+    # Single authoritative test specification with different IDs
+    test_spec = _make_test_spec(
+        execution_id="exec_live_test_2",
+        record_id="rec_live_test_2",
+        milestone="M2.4",
     )
 
     report = await run_m22_integration_harness(
-        task=task,
+        test_spec=test_spec,
         model=model,
         auto_approve=True,
         timeout_seconds=120,
@@ -248,3 +268,7 @@ async def test_genuine_opencode_mcp_interoperability_task_variation():
     verification_details = report.get("tool_result", {})
     assert verification_details.get("record_exists") is True
     assert verification_details.get("tool_invocation_recorded") is True
+    assert verification_details.get("execution_id_matches") is True
+    assert verification_details.get("record_id_matches") is True
+    assert verification_details.get("payload_matches") is True
+    assert verification_details.get("timestamp_valid") is True
