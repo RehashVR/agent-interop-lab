@@ -48,16 +48,22 @@ def resolve_opencode_executable() -> str | None:
         return None
 
     # On Windows, resolve .cmd/.bat wrapper to the native .exe entry point.
-    if os.name == "nt" and opencode_path.lower().endswith((".cmd", ".bat")):
-        wrapper_dir = os.path.dirname(opencode_path)
-        native_exe = os.path.join(
-            wrapper_dir, "node_modules", "@opencode", "cli", "bin", "opencode.exe"
-        )
-        if os.path.isfile(native_exe):
-            return native_exe
-        # Native executable not found — fail closed rather than returning
-        # the .cmd wrapper (which cannot be executed without the shell).
-        return None
+    # Reject unsupported extensions (.ps1, etc.) — fail closed unless a
+    # directly executable native entry point can be established.
+    if os.name == "nt":
+        lower = opencode_path.lower()
+        if lower.endswith((".cmd", ".bat")):
+            wrapper_dir = os.path.dirname(opencode_path)
+            native_exe = os.path.join(
+                wrapper_dir, "node_modules", "@opencode", "cli", "bin", "opencode.exe"
+            )
+            if os.path.isfile(native_exe):
+                return native_exe
+            # Native executable not found — fail closed rather than returning
+            # the .cmd wrapper (which cannot be executed without the shell).
+            return None
+        if not lower.endswith(".exe"):
+            return None
 
     return opencode_path
 

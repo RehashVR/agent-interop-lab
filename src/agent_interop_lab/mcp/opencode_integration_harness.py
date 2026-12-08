@@ -40,7 +40,11 @@ from typing import Any
 from ..core.config import AppConfig
 from ..mcp.client import MCPClient
 from ..mcp.schemas import StdioServerConfig
-from ..security.execution import parse_ndjson_events, resolve_opencode_executable
+from ..security.execution import (
+    parse_ndjson_events,
+    require_opencode_executable,
+    resolve_opencode_executable,
+)
 from ..security.redaction import redact
 
 # Monotonic counter for generating unique IDs when time.time_ns() returns
@@ -565,8 +569,11 @@ class MCPIntegrationHarness:
         fails or OpenCode is not available.
         """
         try:
+            opencode_exe = require_opencode_executable()
+            if opencode_exe is None:
+                return None
             proc = subprocess.run(
-                ["opencode", "debug", "config"],
+                [opencode_exe, "debug", "config"],
                 cwd=str(self.temp_project),
                 capture_output=True,
                 check=False,
@@ -1010,8 +1017,17 @@ async def run_m22_integration_harness(
             # --- Run the actual OpenCode CLI session ---
             # The model is ALWAYS passed explicitly via --model.
             # The task is passed as a positional argument (no --prompt flag).
+            # Use the resolved native executable for direct subprocess execution.
+            # On Windows, the bare "opencode" command resolves to a .CMD wrapper
+            # that cannot be executed via create_subprocess_exec; require_opencode_executable()
+            # returns the native .exe path instead.
+            opencode_exe = require_opencode_executable()
+            if opencode_exe is None:
+                raise RuntimeError(
+                    "OpenCode CLI executable not found — cannot launch agent session"
+                )
             cmd = [
-                "opencode",
+                opencode_exe,
                 "run",
                 "--format",
                 "json",
