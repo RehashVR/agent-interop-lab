@@ -32,6 +32,7 @@ from agent_interop_lab.mcp.opencode_integration_harness import (
     TestSpec,
     _build_project_opencode_config,
     _is_live_authorized,
+    _ReportData,
     _require_explicit_model,
     _require_live_auth,
     verify_effective_config_selects_model,
@@ -209,6 +210,524 @@ class TestMCPIntegrationHarness:
             )
             assert result["tool_invocation_recorded"] is False
             assert result["verification_passed"] is False
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_tool_invocation_correlation_allowlist(self):
+        """Correct observed tool name and arguments match TestSpec."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            test_spec = TestSpec(
+                execution_id="exec_abc123",
+                record_id="rec_xyz789",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+            )
+            harness.test_spec = test_spec
+            harness.tool_name = test_spec.tool_name
+
+            matching_call = {
+                "name": test_spec.tool_name,
+                "arguments": {
+                    "execution_id": "exec_abc123",
+                    "record_id": "rec_xyz789",
+                    "payload": {"project": "Agent Interop Lab", "milestone": "M2.4"},
+                },
+            }
+
+            assert harness._correlate_tool_call(matching_call, test_spec) is True
+
+            report_data = _ReportData(
+                harness=harness,
+                server_tool_names=[],
+                proc_returncode=0,
+                raw_stdout="",
+                raw_stderr="",
+                tool_calls_found=[matching_call],
+                verification={
+                    "record_exists": True,
+                    "execution_id_matches": True,
+                    "record_id_matches": True,
+                    "payload_matches": True,
+                    "tool_invocation_recorded": True,
+                    "timestamp_valid": True,
+                    "verification_passed": True,
+                },
+                isolation={
+                    "record_server_configured": True,
+                    "unexpected_servers_detected": False,
+                    "policies_restrict_mcp": True,
+                    "config_inspection_failed": False,
+                    "config_isolation_verified": True,
+                    "effective_servers": [RECORD_SERVER_NAME],
+                    "effective_policies": [],
+                },
+                model="test-model",
+                model_validation={},
+                provider_readiness={},
+            )
+
+            report = harness_module._build_report(report_data)
+            assert report["tool_invocation_correlated"] is True
+            assert report["overall_status"] == "PASS"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_tool_invocation_correlation_unrelated_event(self):
+        """An unrelated tool call cannot satisfy correlation."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            test_spec = TestSpec(
+                execution_id="exec_abc123",
+                record_id="rec_xyz789",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                tool_name="create_test_record",
+            )
+            harness.test_spec = test_spec
+
+            unrelated_call = {
+                "name": "echo",
+                "arguments": {"execution_id": "exec_abc123"},
+            }
+
+            assert harness._correlate_tool_call(unrelated_call, test_spec) is False
+
+            report_data = _ReportData(
+                harness=harness,
+                server_tool_names=[],
+                proc_returncode=0,
+                raw_stdout="",
+                raw_stderr="",
+                tool_calls_found=[unrelated_call],
+                verification={
+                    "record_exists": True,
+                    "execution_id_matches": True,
+                    "record_id_matches": True,
+                    "payload_matches": True,
+                    "tool_invocation_recorded": True,
+                    "timestamp_valid": True,
+                    "verification_passed": True,
+                },
+                isolation={
+                    "record_server_configured": True,
+                    "unexpected_servers_detected": False,
+                    "policies_restrict_mcp": True,
+                    "config_inspection_failed": False,
+                    "config_isolation_verified": True,
+                    "effective_servers": [RECORD_SERVER_NAME],
+                    "effective_policies": [],
+                },
+                model="test-model",
+                model_validation={},
+                provider_readiness={},
+            )
+
+            report = harness_module._build_report(report_data)
+            assert report["tool_invocation_correlated"] is False
+            assert report["overall_status"] != "PASS"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_tool_invocation_correlation_wrong_execution_id(self):
+        """Incorrect execution ID fails the correlation condition."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            test_spec = TestSpec(
+                execution_id="exec_correct",
+                record_id="rec_xyz789",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                tool_name="create_test_record",
+            )
+            harness.test_spec = test_spec
+
+            wrong_eid_call = {
+                "name": "create_test_record",
+                "arguments": {"execution_id": "exec_wrong", "record_id": "rec_xyz789"},
+            }
+
+            assert harness._correlate_tool_call(wrong_eid_call, test_spec) is False
+
+            report_data = _ReportData(
+                harness=harness,
+                server_tool_names=[],
+                proc_returncode=0,
+                raw_stdout="",
+                raw_stderr="",
+                tool_calls_found=[wrong_eid_call],
+                verification={
+                    "record_exists": True,
+                    "execution_id_matches": False,
+                    "record_id_matches": True,
+                    "payload_matches": True,
+                    "tool_invocation_recorded": True,
+                    "timestamp_valid": True,
+                    "verification_passed": True,
+                },
+                isolation={
+                    "record_server_configured": True,
+                    "unexpected_servers_detected": False,
+                    "policies_restrict_mcp": True,
+                    "config_inspection_failed": False,
+                    "config_isolation_verified": True,
+                    "effective_servers": [RECORD_SERVER_NAME],
+                    "effective_policies": [],
+                },
+                model="test-model",
+                model_validation={},
+                provider_readiness={},
+            )
+
+            report = harness_module._build_report(report_data)
+            assert report["tool_invocation_correlated"] is False
+            assert report["execution_id_match"] is False
+            assert report["overall_status"] != "PASS"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_tool_invocation_correlation_wrong_record_id(self):
+        """Incorrect record ID fails the correlation condition."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            test_spec = TestSpec(
+                execution_id="exec_abc123",
+                record_id="rec_correct",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                tool_name="create_test_record",
+            )
+            harness.test_spec = test_spec
+
+            wrong_rid_call = {
+                "name": "create_test_record",
+                "arguments": {"execution_id": "exec_abc123", "record_id": "rec_wrong"},
+            }
+
+            assert harness._correlate_tool_call(wrong_rid_call, test_spec) is False
+
+            report_data = _ReportData(
+                harness=harness,
+                server_tool_names=[],
+                proc_returncode=0,
+                raw_stdout="",
+                raw_stderr="",
+                tool_calls_found=[wrong_rid_call],
+                verification={
+                    "record_exists": True,
+                    "execution_id_matches": True,
+                    "record_id_matches": False,
+                    "payload_matches": True,
+                    "tool_invocation_recorded": True,
+                    "timestamp_valid": True,
+                    "verification_passed": True,
+                },
+                isolation={
+                    "record_server_configured": True,
+                    "unexpected_servers_detected": False,
+                    "policies_restrict_mcp": True,
+                    "config_inspection_failed": False,
+                    "config_isolation_verified": True,
+                    "effective_servers": [RECORD_SERVER_NAME],
+                    "effective_policies": [],
+                },
+                model="test-model",
+                model_validation={},
+                provider_readiness={},
+            )
+
+            report = harness_module._build_report(report_data)
+            assert report["tool_invocation_correlated"] is False
+            assert report["record_id_match"] is False
+            assert report["overall_status"] != "PASS"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_tool_invocation_correlation_wrong_payload(self):
+        """Incorrect payload fails the correlation condition."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            test_spec = TestSpec(
+                execution_id="exec_abc123",
+                record_id="rec_xyz789",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                tool_name="create_test_record",
+            )
+            harness.test_spec = test_spec
+
+            wrong_payload_call = {
+                "name": "create_test_record",
+                "arguments": {
+                    "execution_id": "exec_abc123",
+                    "record_id": "rec_xyz789",
+                    "payload": {"project": "Wrong Project", "milestone": "M99"},
+                },
+            }
+
+            assert harness._correlate_tool_call(wrong_payload_call, test_spec) is False
+
+            report_data = _ReportData(
+                harness=harness,
+                server_tool_names=[],
+                proc_returncode=0,
+                raw_stdout="",
+                raw_stderr="",
+                tool_calls_found=[wrong_payload_call],
+                verification={
+                    "record_exists": True,
+                    "execution_id_matches": True,
+                    "record_id_matches": True,
+                    "payload_matches": False,
+                    "tool_invocation_recorded": True,
+                    "timestamp_valid": True,
+                    "verification_passed": True,
+                },
+                isolation={
+                    "record_server_configured": True,
+                    "unexpected_servers_detected": False,
+                    "policies_restrict_mcp": True,
+                    "config_inspection_failed": False,
+                    "config_isolation_verified": True,
+                    "effective_servers": [RECORD_SERVER_NAME],
+                    "effective_policies": [],
+                },
+                model="test-model",
+                model_validation={},
+                provider_readiness={},
+            )
+
+            report = harness_module._build_report(report_data)
+            assert report["tool_invocation_correlated"] is False
+            assert report["payload_match"] is False
+            assert report["overall_status"] != "PASS"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_tool_invocation_correlation_missing_arguments(self):
+        """Missing or malformed arguments fail closed."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            test_spec = TestSpec(
+                execution_id="exec_abc123",
+                record_id="rec_xyz789",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                tool_name="create_test_record",
+            )
+            harness.test_spec = test_spec
+
+            test_cases = [
+                {"name": "create_test_record"},
+                {"name": "create_test_record", "arguments": None},
+                {"name": "create_test_record", "arguments": "not a dict"},
+                {"name": "create_test_record", "arguments": {"record_id": "rec_xyz789"}},
+                {"name": "create_test_record", "arguments": {"execution_id": "exec_abc123"}},
+                {"name": "create_test_record", "arguments": {}},
+            ]
+
+            for i, malformed_call in enumerate(test_cases):
+                assert harness._correlate_tool_call(malformed_call, test_spec) is False, (
+                    f"Test case {i + 1} should fail: {malformed_call}"
+                )
+
+            for i, malformed_call in enumerate(test_cases):
+                report_data = _ReportData(
+                    harness=harness,
+                    server_tool_names=[],
+                    proc_returncode=0,
+                    raw_stdout="",
+                    raw_stderr="",
+                    tool_calls_found=[malformed_call],
+                    verification={
+                        "record_exists": True,
+                        "execution_id_matches": False,
+                        "record_id_matches": True,
+                        "payload_matches": True,
+                        "tool_invocation_recorded": True,
+                        "timestamp_valid": True,
+                        "verification_passed": True,
+                    },
+                    isolation={
+                        "record_server_configured": True,
+                        "unexpected_servers_detected": False,
+                        "policies_restrict_mcp": True,
+                        "config_inspection_failed": False,
+                        "config_isolation_verified": True,
+                        "effective_servers": [RECORD_SERVER_NAME],
+                        "effective_policies": [],
+                    },
+                    model="test-model",
+                    model_validation={},
+                    provider_readiness={},
+                )
+                report = harness_module._build_report(report_data)
+                assert report["tool_invocation_correlated"] is False, (
+                    f"Report should block PASS for test case {i + 1}"
+                )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_isolation_failed_blocks_pass(self):
+        """Unknown or failed configuration verification blocks PASS."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            test_spec = TestSpec(
+                execution_id="exec_abc123",
+                record_id="rec_xyz789",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                tool_name="create_test_record",
+            )
+            harness.test_spec = test_spec
+
+            report_data = _ReportData(
+                harness=harness,
+                server_tool_names=[],
+                proc_returncode=0,
+                raw_stdout="",
+                raw_stderr="",
+                tool_calls_found=[],
+                verification={
+                    "record_exists": True,
+                    "execution_id_matches": True,
+                    "record_id_matches": True,
+                    "payload_matches": True,
+                    "tool_invocation_recorded": True,
+                    "timestamp_valid": True,
+                    "verification_passed": True,
+                },
+                isolation={
+                    "record_server_configured": False,
+                    "unexpected_servers_detected": True,
+                    "policies_restrict_mcp": False,
+                    "config_inspection_failed": True,
+                    "config_isolation_verified": False,
+                    "effective_servers": [],
+                    "effective_policies": [],
+                },
+                model="test-model",
+                model_validation={},
+                provider_readiness={},
+            )
+
+            report = harness_module._build_report(report_data)
+            assert report["overall_status"] != "PASS", "PASS should be blocked when isolation fails"
+            assert report["config_isolation_verified"] is False
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_unexpected_mcp_server_blocks_isolation(self):
+        """An unexpected custom server cannot pass isolation verification."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            test_spec = TestSpec(
+                execution_id="exec_abc123",
+                record_id="rec_xyz789",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                tool_name="create_test_record",
+            )
+            harness.test_spec = test_spec
+
+            report_data = _ReportData(
+                harness=harness,
+                server_tool_names=["custom-server-xyz", "agent-interop-record-server"],
+                proc_returncode=0,
+                raw_stdout="",
+                raw_stderr="",
+                tool_calls_found=[],
+                verification={
+                    "record_exists": True,
+                    "execution_id_matches": True,
+                    "record_id_matches": True,
+                    "payload_matches": True,
+                    "tool_invocation_recorded": True,
+                    "timestamp_valid": True,
+                    "verification_passed": True,
+                },
+                isolation={
+                    "record_server_configured": True,
+                    "unexpected_servers_detected": True,
+                    "policies_restrict_mcp": False,
+                    "config_inspection_failed": False,
+                    "config_isolation_verified": False,
+                    "effective_servers": ["custom-server-xyz", RECORD_SERVER_NAME],
+                    "effective_policies": [],
+                },
+                model="test-model",
+                model_validation={},
+                provider_readiness={},
+            )
+
+            report = harness_module._build_report(report_data)
+            assert report["overall_status"] != "PASS", (
+                "PASS should be blocked when unexpected server is present"
+            )
+            assert report["config_isolation_verified"] is False
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_full_valid_evidence_passes(self):
+        """A complete valid evidence package produces PASS."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            harness = MCPIntegrationHarness(temp_project=tmp)
+            test_spec = TestSpec(
+                execution_id="exec_valid",
+                record_id="rec_valid",
+                expected_payload={"project": "Agent Interop Lab", "milestone": "M2.4"},
+                tool_name="create_test_record",
+            )
+            harness.test_spec = test_spec
+
+            matching_call = {
+                "name": "create_test_record",
+                "arguments": {
+                    "execution_id": "exec_valid",
+                    "record_id": "rec_valid",
+                    "payload": {"project": "Agent Interop Lab", "milestone": "M2.4"},
+                },
+            }
+
+            report_data = _ReportData(
+                harness=harness,
+                server_tool_names=[],
+                proc_returncode=0,
+                raw_stdout="",
+                raw_stderr="",
+                tool_calls_found=[matching_call],
+                verification={
+                    "record_exists": True,
+                    "execution_id_matches": True,
+                    "record_id_matches": True,
+                    "payload_matches": True,
+                    "tool_invocation_recorded": True,
+                    "timestamp_valid": True,
+                    "verification_passed": True,
+                },
+                isolation={
+                    "record_server_configured": True,
+                    "unexpected_servers_detected": False,
+                    "policies_restrict_mcp": True,
+                    "config_inspection_failed": False,
+                    "config_isolation_verified": True,
+                    "effective_servers": [RECORD_SERVER_NAME],
+                    "effective_policies": [],
+                },
+                model="test-model",
+                model_validation={},
+                provider_readiness={},
+            )
+
+            report = harness_module._build_report(report_data)
+            assert report["tool_invocation_correlated"] is True
+            assert report["overall_status"] == "PASS"
+            assert report["execution_id_match"] is True
+            assert report["record_id_match"] is True
+            assert report["payload_match"] is True
+            assert report["tool_name_match"] is True
+            assert report["timestamp_valid"] is True
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

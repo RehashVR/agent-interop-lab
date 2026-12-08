@@ -511,6 +511,30 @@ class MCPIntegrationHarness:
 
         return verification
 
+    def _correlate_tool_call(self, tool_call: dict[str, Any], test_spec: TestSpec) -> bool:
+        """Check if a single observed tool call matches the TestSpec.
+
+        All four conditions must hold simultaneously for a match:
+        - Tool name equals TestSpec.tool_name.
+        - Execution ID equals TestSpec.execution_id.
+        - Record ID equals TestSpec.record_id.
+        - Payload equals TestSpec.expected_payload.
+        """
+        name = tool_call.get("name")
+        if not isinstance(name, str):
+            return False
+        args = tool_call.get("arguments")
+        if args is None:
+            return False
+        if name != test_spec.tool_name:
+            return False
+        args_dict = args if isinstance(args, dict) else {}
+        return (
+            args_dict.get("execution_id") == test_spec.execution_id
+            and args_dict.get("record_id") == test_spec.record_id
+            and args_dict.get("payload") == test_spec.expected_payload
+        )
+
     def write_project_config(self, model: str) -> Path:
         """Write a project-level opencode.jsonc into the temp project.
 
@@ -581,29 +605,98 @@ class MCPIntegrationHarness:
                 servers.extend(mcp_servers.keys())
         return servers
 
+    def _extract_effective_policies(self, config: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Extract effective MCP policies from parsed config documents.
+
+        Returns a list of policy dicts with keys 'action', 'resource', 'effect'.
+        Returns empty list if no policies are found or config is unparseable.
+        """
+        policies: list[dict[str, Any]] = []
+        for doc in config:
+            if not isinstance(doc, dict):
+                continue
+            info: dict[str, Any] = doc.get("info", {})
+            mcp: dict[str, Any] = info.get("mcp", {}) if isinstance(info, dict) else {}
+            doc_policies: list[Any] = mcp.get("policies", []) if isinstance(mcp, dict) else []
+            if isinstance(doc_policies, list):
+                for p in doc_policies:
+                    if isinstance(p, dict):
+                        policies.append(p)
+        return policies
+
+    def _effective_policies_restrict_mcp(
+        self, policies: list[dict[str, Any]], record_server_name: str
+    ) -> bool:
+        """Check whether effective policies restrict MCP access to only the record server.
+
+        Requires at least one 'deny' for all resources ('*') and at least one
+        'allow' for the record server. Last-matching-statement-wins semantics
+        means the deny-all must come before the allow-record-server.
+        """
+        if not policies:
+            return False
+
+        # Check for a deny-all policy
+        has_deny_all = any(
+            p.get("action") == "mcp.use" and p.get("resource") == "*" and p.get("effect") == "deny"
+            for p in policies
+        )
+        if not has_deny_all:
+            return False
+
+        # Check for an allow policy for the record server
+        has_allow_record = any(
+            p.get("action") == "mcp.use"
+            and p.get("resource") == record_server_name
+            and p.get("effect") == "allow"
+            for p in policies
+        )
+        return has_allow_record
+
     def verify_config_isolation(self) -> dict[str, Any]:
         """Verify that only the record server is configured for this project.
 
-        Returns a dict with isolation check results.
+        Returns a dict with isolation check results including:
+        - record_server_configured: intended test server is present
+        - unexpected_servers_detected: any server other than record server exists
+        - policies_restrict_mcp: effective policies deny all / allow only record server
+        - config_inspection_failed: config could not be inspected or parsed
+        - config_isolation_verified: all checks pass
+        - effective_servers: list of effective MCP server names
+        - effective_policies: list of effective policy dicts
         """
+        config = self.inspect_effective_config()
+
+        if config is None:
+            return {
+                "record_server_configured": False,
+                "unexpected_servers_detected": True,
+                "policies_restrict_mcp": False,
+                "config_inspection_failed": True,
+                "config_isolation_verified": False,
+                "effective_servers": [],
+                "effective_policies": [],
+            }
+
         servers = self.effective_mcp_servers()
+        policies = self._extract_effective_policies(config)
+
+        record_server_configured = RECORD_SERVER_NAME in servers
+        unexpected_servers_detected = any(s != RECORD_SERVER_NAME for s in servers)
+        policies_restrict_mcp = self._effective_policies_restrict_mcp(policies, RECORD_SERVER_NAME)
+
+        config_isolation_verified = (
+            record_server_configured and not unexpected_servers_detected and policies_restrict_mcp
+        )
+
         return {
-            "record_server_configured": RECORD_SERVER_NAME in servers,
-            "global_servers_leaked": any(
-                s in servers
-                for s in [
-                    "roblox-studio",
-                    "playwright",
-                    "pyfluent",
-                    "aeromcp-engineering",
-                    "cadquery",
-                    "solidworks",
-                    "github",
-                    "context7",
-                    "gh_grep",
-                ]
-            ),
+            "record_server_configured": record_server_configured,
+            "unexpected_servers_detected": unexpected_servers_detected,
+            "policies_restrict_mcp": policies_restrict_mcp,
+            "config_inspection_failed": False,
+            "config_isolation_verified": config_isolation_verified,
             "effective_servers": servers,
+            "effective_policies": policies,
         }
 
     def persist_report(self, report: dict[str, Any]) -> Path:
@@ -767,18 +860,29 @@ def _build_report(data: _ReportData) -> dict[str, Any]:
     tool_invocation_observed = len(data.tool_calls_found) > 0
     verification = data.verification
 
+    # Check if any observed tool call correlates with the TestSpec
+    test_spec = data.harness.test_spec
+    tool_invocation_correlated = (
+        any(data.harness._correlate_tool_call(call, test_spec) for call in data.tool_calls_found)
+        if test_spec is not None
+        else False
+    )
+
     # Strict PASS/FAIL semantics: all mandatory evidence must be present.
     mandatory_passed = (
         data.proc_returncode == 0
         and tool_invocation_observed
+        and tool_invocation_correlated
         and verification.get("record_exists", False)
         and verification.get("execution_id_matches", False)
         and verification.get("record_id_matches", False)
         and verification.get("payload_matches", False)
         and verification.get("tool_invocation_recorded", False)
         and verification.get("timestamp_valid", False)
+        and not data.isolation.get("config_inspection_failed", True)
         and data.isolation.get("record_server_configured", False)
-        and not data.isolation.get("global_servers_leaked", True)
+        and not data.isolation.get("unexpected_servers_detected", True)
+        and data.isolation.get("policies_restrict_mcp", False)
         and verification.get("verification_passed", False)
     )
 
@@ -813,6 +917,7 @@ def _build_report(data: _ReportData) -> dict[str, Any]:
         # Payload and tool name verification:
         "payload_match": verification.get("payload_matches", False),
         "tool_name_match": verification.get("tool_invocation_recorded", False),
+        "tool_invocation_correlated": tool_invocation_correlated,
         "timestamp_valid": verification.get("timestamp_valid", False),
         # Redacted stdout/stderr (no raw sensitive values persisted):
         "stdout_redacted": stdout_redacted,
@@ -820,10 +925,7 @@ def _build_report(data: _ReportData) -> dict[str, Any]:
         "stdout_bytes": len(stdout_redacted or ""),
         "stderr_bytes": len(stderr_redacted or ""),
         "config_isolation": data.isolation,
-        "config_isolation_verified": (
-            data.isolation.get("record_server_configured", False)
-            and not data.isolation.get("global_servers_leaked", True)
-        ),
+        "config_isolation_verified": (data.isolation.get("config_isolation_verified", False)),
         # Model and provider information:
         "model": data.model,
         "model_validation": data.model_validation,
