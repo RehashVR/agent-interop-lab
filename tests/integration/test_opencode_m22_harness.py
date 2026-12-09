@@ -2219,3 +2219,182 @@ class TestRedaction:
         stdout_r, stderr_r = harness_module._redact_stdout_stderr(stdout, stderr)
         assert "sk-1234567890" not in stdout_r
         assert "hello" in stderr_r
+
+
+class TestRestrictedEnvironment:
+    """Tests for H1 - Restricted OpenCode subprocess environment.
+
+    Verifies that build_restricted_opencode_env() excludes unrelated
+    credential-bearing environment variables while preserving required
+    OS variables and explicitly allowed provider credentials.
+    """
+
+    def test_excludes_unrelated_secret_variables(self, monkeypatch):
+        """Unrelated secret env vars must not be inherited by the child process."""
+        monkeypatch.setenv("UNRELATED_SECRET_KEY", "super-secret-value")
+        monkeypatch.setenv("RANDOM_TOKEN", "abc123")
+        monkeypatch.setenv("NORMAL_VAR", "hello")
+        env = harness_module.build_restricted_opencode_env()
+        assert "super-secret-value" not in env.values()
+        assert "abc123" not in env.values()
+        assert env["NORMAL_VAR"] == "hello"
+
+    def test_preserves_required_os_variables(self, monkeypatch):
+        """Required OS environment variables must be preserved."""
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.setenv("HOME", "/home/user")
+        monkeypatch.setenv("USERPROFILE", "C:\\Users\\user")
+        monkeypatch.setenv("TEMP", "/tmp")
+        env = harness_module.build_restricted_opencode_env()
+        assert env["PATH"] == "/usr/bin:/bin"
+        assert env["HOME"] == "/home/user"
+        assert env["USERPROFILE"] == "C:\\Users\\user"
+        assert env["TEMP"] == "/tmp"
+
+    def test_preserves_allowed_provider_credentials(self, monkeypatch):
+        """Explicitly allowed provider credential variables must be preserved."""
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-key")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-key")
+        env = harness_module.build_restricted_opencode_env()
+        assert env["OPENAI_API_KEY"] == "sk-openai-key"
+        assert env["ANTHROPIC_API_KEY"] == "sk-ant-key"
+
+    def test_excludes_unrelated_credential_patterns(self, monkeypatch):
+        """All CREDENTIAL_ENV_PATTERNS not on allowlist must be excluded."""
+        # Set env vars matching various credential patterns
+        monkeypatch.setenv("MY_API_SECRET", "secret-value")
+        monkeypatch.setenv("CLIENT_SECRET", "client-secret-value")
+        monkeypatch.setenv("PRIVATE_KEY", "private-key-value")
+        monkeypatch.setenv("AUTH_TOKEN", "auth-token-value")
+        monkeypatch.setenv("DATABASE_PASSWORD", "db-password")
+        env = harness_module.build_restricted_opencode_env()
+        assert "secret-value" not in env.values()
+        assert "client-secret-value" not in env.values()
+        assert "private-key-value" not in env.values()
+        assert "auth-token-value" not in env.values()
+        assert "db-password" not in env.values()
+
+    def test_environment_values_not_in_diagnostics(self, monkeypatch):
+        """Environment variable values must not appear in diagnostics."""
+        monkeypatch.setenv("API_KEY", "sk-sensitive-value")
+        monkeypatch.setenv("UNRELATED_PASSWORD", "hidden-password")
+        env = harness_module.build_restricted_opencode_env()
+        # The env dict itself should not contain the secret values
+        for value in env.values():
+            assert "sk-sensitive-value" != value
+            assert "hidden-password" != value
+        # And no credential values should be present as env values
+        for _key, value in env.items():
+            assert "sk-sensitive-value" not in value
+            assert "hidden-password" not in value
+
+
+class TestProviderAuthOutput:
+    """Tests for M4 - Provider credential verification via _provider_in_auth_output().
+
+    Verifies exact provider identification from opencode auth list output,
+    avoiding false positives from substring matching.
+    """
+
+    def test_exact_provider_match(self):
+        """Exact provider name match in auth output returns True."""
+        output = "nvidia    NVIDIA_API_KEY    environment\nanthropic  ANTHROPIC_API_KEY  stored\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is True
+        assert harness_module._provider_in_auth_output(output, "anthropic") is True
+
+    def test_partial_name_false_positive(self):
+        """Partial name matches must not produce false positives."""
+        output = "nvidia-related    SOME_KEY    environment\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is False
+
+    def test_unrelated_provider(self):
+        """Unrelated provider names must return False."""
+        output = "anthropic    ANTHROPIC_API_KEY    environment\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is False
+
+    def test_empty_output(self):
+        """Empty auth output must return False."""
+        assert harness_module._provider_in_auth_output("", "nvidia") is False
+
+    def test_malformed_output(self):
+        """Malformed/unexpected output must return False (fail-closed)."""
+        output = "not valid auth output\nrandom garbage\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is False
+
+    def test_case_insensitive_match(self):
+        """Provider matching must be case-insensitive."""
+        output = "NVIDIA    NVIDIA_API_KEY    environment\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is True
+        assert harness_module._provider_in_auth_output(output, "NVIDIA") is True
+
+    def test_colon_delimiter_format(self):
+        """Provider name separated by colon must match."""
+        output = "nvidia: API_KEY environment\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is True
+
+    def test_equals_delimiter_format(self):
+        """Provider name separated by equals must match."""
+        output = "nvidia=API_KEY environment\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is True
+
+    def test_tab_delimiter_format(self):
+        """Provider name separated by tab must match."""
+        output = "nvidia\tAPI_KEY\tenvironment\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is True
+
+    def test_multiple_spaces_format(self):
+        """Provider name separated by multiple spaces must match."""
+        output = "nvidia    API_KEY    environment\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is True
+
+    def test_provider_at_end_of_line(self):
+        """Provider name at end of line must match."""
+        output = "API_KEY environment nvidia\n"
+        assert harness_module._provider_in_auth_output(output, "nvidia") is True
+
+
+class TestDiagnosticSummary:
+    """Tests for I10 - format_diagnostic_summary() behavioral correctness.
+
+    Verifies the diagnostic summary function works correctly with various
+    inputs and does not reference undefined variables.
+    """
+
+    def test_empty_diagnostics(self):
+        """Empty diagnostics dict must produce valid summary."""
+        summary = harness_module.format_diagnostic_summary({})
+        assert "OpenCode exit code: unknown" in summary
+        assert "stdout bytes: 0" in summary
+        assert "stderr bytes: 0" in summary
+        assert "tool_calls_found: 0" in summary
+
+    def test_full_diagnostics(self):
+        """Full diagnostics dict must produce complete summary."""
+        diagnostics = {
+            "open_code_exit_code": 0,
+            "raw_stdout_redacted": "some output",
+            "raw_stderr_redacted": "some stderr",
+            "tool_calls_found": [
+                {"name": "create_test_record", "arguments": {"execution_id": "exec_1"}},
+                {"name": "read", "arguments": {"path": "/tmp/test.txt"}},
+            ],
+        }
+        summary = harness_module.format_diagnostic_summary(diagnostics)
+        assert "OpenCode exit code: 0" in summary
+        assert "stdout bytes: 11" in summary
+        assert "stderr bytes: 11" in summary
+        assert "tool_calls_found: 2" in summary
+        assert "tool_call: create_test_record" in summary
+        assert "tool_call: read" in summary
+
+    def test_stderr_redacted_appears_in_summary(self):
+        """stderr_redacted must appear in summary without undefined variable errors."""
+        diagnostics = {
+            "open_code_exit_code": 1,
+            "raw_stdout_redacted": "",
+            "raw_stderr_redacted": "Error: connection refused",
+            "tool_calls_found": [],
+        }
+        # This should not raise NameError (undefined variable)
+        summary = harness_module.format_diagnostic_summary(diagnostics)
+        assert "stderr bytes: 25" in summary

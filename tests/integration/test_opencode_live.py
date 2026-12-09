@@ -37,14 +37,13 @@ from agent_interop_lab.mcp.opencode_integration_harness import (
     _require_explicit_model,
 )
 
-LIVE_AUTHORIZED = _is_live_authorized()
-
 
 def _require_live_test_authorization() -> str:
     """Enforce full live test authorization and return the explicit model.
 
-    This function centralizes the authorization logic for live tests,
-    reusing the shared validation functions from the harness module.
+    Authorization is evaluated at test execution time (not module import
+    time) so that environment changes between import and execution are
+    correctly reflected.
 
     Returns:
         The explicitly configured model name.
@@ -52,8 +51,8 @@ def _require_live_test_authorization() -> str:
     Raises:
         pytest.skip.Exception: If any authorization requirement is not met.
     """
-    # Check authorization gates
-    if not LIVE_AUTHORIZED:
+    # Check authorization gates at execution time
+    if not _is_live_authorized():
         pytest.skip(
             "Live test requires both INTEROP_LIVE_OPENCODE=1 and "
             "INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1"
@@ -68,10 +67,6 @@ def _require_live_test_authorization() -> str:
     return model
 
 
-@pytest.mark.skipif(
-    not LIVE_AUTHORIZED,
-    reason="Set INTEROP_LIVE_OPENCODE=1 and INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1 to run live OpenCode test",
-)
 @pytest.mark.asyncio
 async def test_live_opencode_adapter_runs():
     """Run the real OpenCode CLI through the adapter with explicit model (opt-in)."""
@@ -103,10 +98,6 @@ async def test_live_opencode_adapter_runs():
     assert isinstance(result.output, str)
 
 
-@pytest.mark.skipif(
-    not LIVE_AUTHORIZED,
-    reason="Set INTEROP_LIVE_OPENCODE=1 and INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1 to run live OpenCode test",
-)
 @pytest.mark.asyncio
 async def test_live_opencode_adapter_explicit_model():
     """Verify OpenCodeAdapter can execute with an explicitly configured model.

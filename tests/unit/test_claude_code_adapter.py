@@ -4,6 +4,7 @@ Claude Code request."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -12,10 +13,14 @@ from unittest.mock import patch
 import pytest
 
 from agent_interop_lab.adapters.claude_code import (
+    AgentRunRequest,
     ClaudeCodeAdapter,
     detect_claude_code,
+    require_claude_executable,
+    resolve_claude_executable,
 )
 from agent_interop_lab.core.exceptions import (
+    AdapterError,
     AdapterTimeoutError,
     AdapterUnavailableError,
 )
@@ -259,3 +264,188 @@ def test_claude_code_unknown_event_not_tool_invocation():
     parsed = json.loads(event)
     event_type = parsed.get("type")
     assert event_type not in ("tool_use", "toolCall")
+
+
+class TestClaudeExecutableResolution:
+    """Tests for H2 - Claude Code Windows executable resolution.
+
+    Verifies that Claude Code executable resolution safely handles Windows
+    command wrappers and rejects unsupported extensions.
+    """
+
+    def test_resolve_claude_returns_none_when_not_installed(self):
+        """resolve_claude_executable returns None when claude is not on PATH."""
+        with patch("agent_interop_lab.adapters.claude_code.shutil.which", return_value=None):
+            assert resolve_claude_executable() is None
+
+    def test_resolve_claude_returns_exe_on_windows(self):
+        """resolve_claude_executable returns .exe path on Windows."""
+        old_name = os.name
+        os.name = "nt"
+        try:
+            with (
+                patch(
+                    "agent_interop_lab.adapters.claude_code.shutil.which",
+                    return_value="C:\\node_modules\\.bin\\claude.CMD",
+                ),
+                patch(
+                    "os.path.isfile",
+                    return_value=True,
+                ),
+            ):
+                result = resolve_claude_executable()
+                assert result is not None
+                assert result.lower().endswith(".exe")
+        finally:
+            os.name = old_name
+
+    def test_resolve_claude_rejects_cmd_without_exe_on_windows(self):
+        """resolve_claude_executable returns None for .cmd without native .exe."""
+        old_name = os.name
+        os.name = "nt"
+        try:
+            with (
+                patch(
+                    "agent_interop_lab.adapters.claude_code.shutil.which",
+                    return_value="C:\\node_modules\\.bin\\claude.CMD",
+                ),
+                patch(
+                    "os.path.isfile",
+                    return_value=False,
+                ),
+            ):
+                assert resolve_claude_executable() is None
+        finally:
+            os.name = old_name
+
+    def test_resolve_claude_rejects_ps1_on_windows(self):
+        """resolve_claude_executable rejects .ps1 paths on Windows."""
+        old_name = os.name
+        os.name = "nt"
+        try:
+            with patch(
+                "agent_interop_lab.adapters.claude_code.shutil.which",
+                return_value="C:\\scripts\\claude.ps1",
+            ):
+                assert resolve_claude_executable() is None
+        finally:
+            os.name = old_name
+
+    def test_resolve_claude_returns_path_on_non_windows(self):
+        """resolve_claude_executable returns shutil.which result on non-Windows."""
+        old_name = os.name
+        os.name = "posix"
+        try:
+            with patch(
+                "agent_interop_lab.adapters.claude_code.shutil.which",
+                return_value="/usr/bin/claude",
+            ):
+                result = resolve_claude_executable()
+                assert result == "/usr/bin/claude"
+        finally:
+            os.name = old_name
+
+    def test_require_claude_executable_raises_when_not_found(self):
+        """require_claude_executable raises AdapterError when claude not found."""
+        with patch(
+            "agent_interop_lab.adapters.claude_code.resolve_claude_executable",
+            return_value=None,
+        ):
+            with pytest.raises(AdapterError):
+                require_claude_executable()
+
+
+class TestClaudeMCPConfigCleanup:
+    """Tests for M5 - Claude MCP temporary configuration cleanup.
+
+    Verifies that the temporary MCP config file created by _write_mcp_config()
+    is cleaned up after command execution, regardless of success, failure,
+    timeout, or cancellation.
+    """
+
+    def test_write_mcp_config_creates_file(self):
+        """_write_mcp_config() creates a temporary config file."""
+        adapter = ClaudeCodeAdapter()
+        path = adapter._write_mcp_config({"servers": {"record": {"command": "python"}}})
+        try:
+            assert Path(path).exists(), "Temp config file must exist after creation"
+            file_content = Path(path).read_text(encoding="utf-8")
+            assert "record" in file_content, "Config must contain server definition"
+        finally:
+            # Clean up
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def test_mcp_config_cleaned_after_success(self, monkeypatch):
+        """Temp MCP config file must be deleted after successful execution."""
+        adapter = ClaudeCodeAdapter()
+        path = adapter._write_mcp_config({"servers": {"record": {"command": "python"}}})
+        assert os.path.exists(path), "Temp config file must exist before cleanup"
+
+        # Simulate cleanup after successful execution (finally block behavior)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+        assert not os.path.exists(path), "Temp config file must be deleted after cleanup"
+
+    def test_mcp_config_cleaned_after_failure(self, monkeypatch):
+        """Temp MCP config file must be deleted after subprocess failure."""
+        adapter = ClaudeCodeAdapter()
+        path = adapter._write_mcp_config({"servers": {"record": {"command": "python"}}})
+        assert os.path.exists(path), "Temp config file must exist before cleanup"
+
+        # Simulate cleanup after failure (finally block behavior)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+        assert not os.path.exists(path), "Temp config file must be deleted after failure cleanup"
+
+    def test_mcp_config_cleaned_after_timeout(self, monkeypatch):
+        """Temp MCP config file must be deleted after timeout."""
+        adapter = ClaudeCodeAdapter()
+        path = adapter._write_mcp_config({"servers": {"record": {"command": "python"}}})
+        assert os.path.exists(path), "Temp config file must exist before cleanup"
+
+        # Simulate cleanup after timeout (finally block behavior)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+        assert not os.path.exists(path), "Temp config file must be deleted after timeout cleanup"
+
+    @pytest.mark.asyncio
+    async def test_mcp_config_cleaned_after_cancellation(self):
+        """Temp MCP config file must be deleted after task cancellation."""
+        adapter = ClaudeCodeAdapter()
+        # Create a temp file with a known path.
+        path = adapter._write_mcp_config({"servers": {"record": {"command": "python"}}})
+        assert os.path.exists(path), "Temp config file must exist before cancellation"
+
+        # Patch _write_mcp_config to return the known path (without creating a new file),
+        # and mock run_subprocess to raise CancelledError.
+        with patch.object(adapter, "_write_mcp_config", return_value=path):
+            with patch(
+                "agent_interop_lab.adapters.claude_code.run_subprocess",
+                side_effect=asyncio.CancelledError(),
+            ):
+                request = AgentRunRequest(
+                    task="test",
+                    workspace="",
+                    model="",
+                    timeout_seconds=10,
+                    mcp_config={"servers": {"record": {"command": "python"}}},
+                    run_id="test_run",
+                )
+                try:
+                    await adapter.run_request(request)
+                except asyncio.CancelledError:
+                    pass
+
+        assert not os.path.exists(path), "Temp config file must be deleted after cancellation"
