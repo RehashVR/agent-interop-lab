@@ -6,13 +6,13 @@ import re
 
 from typer.testing import CliRunner
 
+from agent_interop_lab import __version__
 from agent_interop_lab.cli import app
 
 runner = CliRunner()
 
 
 def test_version():
-    from agent_interop_lab import __version__
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
     clean = re.sub(r"\[[0-9;]*m", "", result.output)
