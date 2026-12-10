@@ -15,7 +15,7 @@ runner = CliRunner()
 def test_version():
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
-    clean = re.sub(r"\[[0-9;]*m", "", result.output)
+    clean = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     assert f"interop {__version__}" in clean
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -378,74 +379,152 @@ class TestClaudeMCPConfigCleanup:
             except OSError:
                 pass
 
-    def test_mcp_config_cleaned_after_success(self, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_mcp_config_cleaned_after_success(self):
         """Temp MCP config file must be deleted after successful execution."""
         adapter = ClaudeCodeAdapter()
-        path = adapter._write_mcp_config({"servers": {"record": {"command": "python"}}})
-        assert os.path.exists(path), "Temp config file must exist before cleanup"
+        mcp_config = {"servers": {"record": {"command": "python"}}}
 
-        # Simulate cleanup after successful execution (finally block behavior)
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        # Count temp files before
+        temp_dir = tempfile.gettempdir()
+        before_files = set(Path(temp_dir).glob("claude_mcp_*.json"))
 
-        assert not os.path.exists(path), "Temp config file must be deleted after cleanup"
+        with (
+            patch(
+                "agent_interop_lab.adapters.claude_code.resolve_claude_executable",
+                return_value="/usr/bin/claude",
+            ),
+            patch("agent_interop_lab.adapters.claude_code.run_subprocess") as mock_run,
+        ):
+            ok = SubprocessResult(
+                stdout='{"type": "assistant", "content": "done"}',
+                stderr="",
+                exit_code=0,
+                error=None,
+                error_type=None,
+            )
+            mock_run.return_value = ok
 
-    def test_mcp_config_cleaned_after_failure(self, monkeypatch):
+            request = AgentRunRequest(
+                task="test",
+                workspace="",
+                model="claude-3-sonnet",
+                timeout_seconds=10,
+                mcp_config=mcp_config,
+                run_id="test_run",
+            )
+            result = await adapter.run_request(request)
+
+        assert result.exit_code == 0
+        # Verify the temp config file was cleaned up
+        after_files = set(Path(temp_dir).glob("claude_mcp_*.json"))
+        new_files = after_files - before_files
+        assert len(new_files) == 0, f"Expected no new temp MCP files, found: {new_files}"
+
+    @pytest.mark.asyncio
+    async def test_mcp_config_cleaned_after_failure(self):
         """Temp MCP config file must be deleted after subprocess failure."""
         adapter = ClaudeCodeAdapter()
-        path = adapter._write_mcp_config({"servers": {"record": {"command": "python"}}})
-        assert os.path.exists(path), "Temp config file must exist before cleanup"
+        mcp_config = {"servers": {"record": {"command": "python"}}}
 
-        # Simulate cleanup after failure (finally block behavior)
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        temp_dir = tempfile.gettempdir()
+        before_files = set(Path(temp_dir).glob("claude_mcp_*.json"))
 
-        assert not os.path.exists(path), "Temp config file must be deleted after failure cleanup"
+        with (
+            patch(
+                "agent_interop_lab.adapters.claude_code.resolve_claude_executable",
+                return_value="/usr/bin/claude",
+            ),
+            patch("agent_interop_lab.adapters.claude_code.run_subprocess") as mock_run,
+        ):
+            failing = SubprocessResult(
+                stdout="", stderr="boom", exit_code=1, error="x", error_type="AdapterExecutionError"
+            )
+            mock_run.return_value = failing
 
-    def test_mcp_config_cleaned_after_timeout(self, monkeypatch):
+            request = AgentRunRequest(
+                task="test",
+                workspace="",
+                model="claude-3-sonnet",
+                timeout_seconds=10,
+                mcp_config=mcp_config,
+                run_id="test_run",
+            )
+            result = await adapter.run_request(request)
+
+        assert result.exit_code == 1
+        assert result.diagnostics.get("error") is not None
+        # Verify the temp config file was cleaned up
+        after_files = set(Path(temp_dir).glob("claude_mcp_*.json"))
+        new_files = after_files - before_files
+        assert len(new_files) == 0, f"Expected no new temp MCP files, found: {new_files}"
+
+    @pytest.mark.asyncio
+    async def test_mcp_config_cleaned_after_timeout(self):
         """Temp MCP config file must be deleted after timeout."""
         adapter = ClaudeCodeAdapter()
-        path = adapter._write_mcp_config({"servers": {"record": {"command": "python"}}})
-        assert os.path.exists(path), "Temp config file must exist before cleanup"
+        mcp_config = {"servers": {"record": {"command": "python"}}}
 
-        # Simulate cleanup after timeout (finally block behavior)
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        temp_dir = tempfile.gettempdir()
+        before_files = set(Path(temp_dir).glob("claude_mcp_*.json"))
 
-        assert not os.path.exists(path), "Temp config file must be deleted after timeout cleanup"
+        with (
+            patch(
+                "agent_interop_lab.adapters.claude_code.resolve_claude_executable",
+                return_value="/usr/bin/claude",
+            ),
+            patch("agent_interop_lab.adapters.claude_code.run_subprocess") as mock_run,
+        ):
+            mock_run.side_effect = AdapterTimeoutError("timed out")
+
+            request = AgentRunRequest(
+                task="test",
+                workspace="",
+                model="claude-3-sonnet",
+                timeout_seconds=10,
+                mcp_config=mcp_config,
+                run_id="test_run",
+            )
+            result = await adapter.run_request(request)
+
+        assert result.status == "timeout"
+        assert result.diagnostics.get("error_type") == "AdapterTimeoutError"
+        # Verify the temp config file was cleaned up
+        after_files = set(Path(temp_dir).glob("claude_mcp_*.json"))
+        new_files = after_files - before_files
+        assert len(new_files) == 0, f"Expected no new temp MCP files, found: {new_files}"
 
     @pytest.mark.asyncio
     async def test_mcp_config_cleaned_after_cancellation(self):
         """Temp MCP config file must be deleted after task cancellation."""
         adapter = ClaudeCodeAdapter()
-        # Create a temp file with a known path.
-        path = adapter._write_mcp_config({"servers": {"record": {"command": "python"}}})
-        assert os.path.exists(path), "Temp config file must exist before cancellation"
+        mcp_config = {"servers": {"record": {"command": "python"}}}
 
-        # Patch _write_mcp_config to return the known path (without creating a new file),
-        # and mock run_subprocess to raise CancelledError.
-        with patch.object(adapter, "_write_mcp_config", return_value=path):
-            with patch(
-                "agent_interop_lab.adapters.claude_code.run_subprocess",
-                side_effect=asyncio.CancelledError(),
-            ):
-                request = AgentRunRequest(
-                    task="test",
-                    workspace="",
-                    model="",
-                    timeout_seconds=10,
-                    mcp_config={"servers": {"record": {"command": "python"}}},
-                    run_id="test_run",
-                )
-                try:
-                    await adapter.run_request(request)
-                except asyncio.CancelledError:
-                    pass
+        temp_dir = tempfile.gettempdir()
+        before_files = set(Path(temp_dir).glob("claude_mcp_*.json"))
 
-        assert not os.path.exists(path), "Temp config file must be deleted after cancellation"
+        with (
+            patch(
+                "agent_interop_lab.adapters.claude_code.resolve_claude_executable",
+                return_value="/usr/bin/claude",
+            ),
+            patch("agent_interop_lab.adapters.claude_code.run_subprocess") as mock_run,
+        ):
+            mock_run.side_effect = asyncio.CancelledError()
+
+            request = AgentRunRequest(
+                task="test",
+                workspace="",
+                model="claude-3-sonnet",
+                timeout_seconds=10,
+                mcp_config=mcp_config,
+                run_id="test_run",
+            )
+
+            with pytest.raises(asyncio.CancelledError):
+                await adapter.run_request(request)
+
+        # Verify the temp config file was cleaned up even after cancellation
+        after_files = set(Path(temp_dir).glob("claude_mcp_*.json"))
+        new_files = after_files - before_files
+        assert len(new_files) == 0, f"Expected no new temp MCP files, found: {new_files}"
