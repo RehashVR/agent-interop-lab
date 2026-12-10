@@ -5,6 +5,7 @@ Codex request."""
 from __future__ import annotations
 
 import json
+import os
 from unittest.mock import patch
 
 import pytest
@@ -12,8 +13,11 @@ import pytest
 from agent_interop_lab.adapters.codex import (
     CodexAdapter,
     detect_codex,
+    require_codex_executable,
+    resolve_codex_executable,
 )
 from agent_interop_lab.core.exceptions import (
+    AdapterError,
     AdapterTimeoutError,
     AdapterUnavailableError,
 )
@@ -500,3 +504,97 @@ async def test_codex_mcp_tool_call_error_preserved():
     assert result.exit_code == 0
     assert len(result.tool_calls) == 1
     assert result.tool_calls[0].name == "create_test_record"
+
+
+class TestCodexExecutableResolution:
+    """Tests for H2 - Codex Windows executable resolution.
+
+    Verifies that Codex executable resolution safely handles Windows
+    command wrappers and rejects unsupported extensions.
+    """
+
+    def test_resolve_codex_returns_none_when_not_installed(self):
+        """resolve_codex_executable returns None when codex is not on PATH."""
+        with patch("agent_interop_lab.adapters.codex.shutil.which", return_value=None):
+            assert resolve_codex_executable() is None
+
+    def test_resolve_codex_returns_exe_on_windows(self):
+        """resolve_codex_executable returns .exe path on Windows."""
+
+        old_name = os.name
+        os.name = "nt"
+        try:
+            with (
+                patch(
+                    "agent_interop_lab.adapters.codex.shutil.which",
+                    return_value="C:\node_modules\.bin\codex.CMD",
+                ),
+                patch(
+                    "os.path.isfile",
+                    return_value=True,
+                ),
+            ):
+                result = resolve_codex_executable()
+                assert result is not None
+                assert result.lower().endswith(".exe")
+        finally:
+            os.name = old_name
+
+    def test_resolve_codex_rejects_cmd_without_exe_on_windows(self):
+        """resolve_codex_executable returns None for .cmd without native .exe."""
+
+        old_name = os.name
+        os.name = "nt"
+        try:
+            with (
+                patch(
+                    "agent_interop_lab.adapters.codex.shutil.which",
+                    return_value="C:\node_modules\.bin\codex.CMD",
+                ),
+                patch(
+                    "os.path.isfile",
+                    return_value=False,
+                ),
+            ):
+                assert resolve_codex_executable() is None
+        finally:
+            os.name = old_name
+
+    def test_resolve_codex_rejects_ps1_on_windows(self):
+        """resolve_codex_executable rejects .ps1 paths on Windows."""
+
+        old_name = os.name
+        os.name = "nt"
+        try:
+            with patch(
+                "agent_interop_lab.adapters.codex.shutil.which",
+                return_value="C:\scripts\codex.ps1",
+            ):
+                assert resolve_codex_executable() is None
+        finally:
+            os.name = old_name
+
+    def test_resolve_codex_returns_path_on_non_windows(self):
+        """resolve_codex_executable returns shutil.which result on non-Windows."""
+
+        old_name = os.name
+        os.name = "posix"
+        try:
+            with patch(
+                "agent_interop_lab.adapters.codex.shutil.which",
+                return_value="/usr/bin/codex",
+            ):
+                result = resolve_codex_executable()
+                assert result == "/usr/bin/codex"
+        finally:
+            os.name = old_name
+
+    def test_require_codex_executable_raises_when_not_found(self):
+        """require_codex_executable raises AdapterError when codex not found."""
+
+        with patch(
+            "agent_interop_lab.adapters.codex.resolve_codex_executable",
+            return_value=None,
+        ):
+            with pytest.raises(AdapterError):
+                require_codex_executable()

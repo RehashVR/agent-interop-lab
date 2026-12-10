@@ -17,6 +17,7 @@ this limitation via the :attr:`mcp_isolation_verified` property.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import time
@@ -47,10 +48,38 @@ _CODEX_EXE = "codex"
 def resolve_codex_executable() -> str | None:
     """Resolve the Codex executable path for direct subprocess execution.
 
-    Returns the resolved native executable path, or ``None`` if Codex is not
-    installed.
+    On Windows, ``codex`` may resolve to a ``.cmd`` batch wrapper that cannot
+    be executed directly via ``create_subprocess_exec``. This function resolves
+    the native ``.exe`` entry point or a directly executable Node.js entry
+    point alongside the wrapper so subprocess calls can avoid the shell
+    entirely.
+
+    Returns the resolved executable path, or ``None`` if Codex is not
+    installed or the native executable cannot be located.
     """
-    return shutil.which(_CODEX_EXE)
+    codex_path = shutil.which(_CODEX_EXE)
+    if codex_path is None:
+        return None
+
+    # On Windows, resolve .cmd/.bat wrapper to the native .exe entry point.
+    # Reject unsupported extensions (.ps1, etc.) — fail closed unless a
+    # directly executable native entry point can be established.
+    if os.name == "nt":
+        lower = codex_path.lower()
+        if lower.endswith((".cmd", ".bat")):
+            wrapper_dir = os.path.dirname(codex_path)
+            native_exe = os.path.join(
+                wrapper_dir, "node_modules", "@openai", "codex", "bin", "codex.exe"
+            )
+            if os.path.isfile(native_exe):
+                return native_exe
+            # Native executable not found — fail closed rather than returning
+            # the .cmd wrapper (which cannot be executed without the shell).
+            return None
+        if not lower.endswith(".exe"):
+            return None
+
+    return codex_path
 
 
 def require_codex_executable() -> str:

@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,7 @@ from ..security.execution import (
     require_opencode_executable,
     resolve_opencode_executable,
 )
-from ..security.redaction import redact
+from ..security.redaction import is_credential_env_var, redact
 
 # Monotonic counter for generating unique IDs when time.time_ns() returns
 # the same value in rapid succession.
@@ -61,6 +62,80 @@ def _next_unique_id(prefix: str) -> str:
     global _id_counter  # noqa: PLW0603
     _id_counter += 1
     return f"{prefix}_{time.time_ns()}_{_id_counter}"
+
+
+#: Essential OS environment variables that must be preserved for subprocess
+#: execution. These are not credential-bearing and are required for the
+#: child process to locate executables and access system resources.
+_REQUIRED_OS_ENV_VARS = frozenset(
+    {
+        "PATH",
+        "SystemRoot",  # Windows
+        "HOME",  # Unix
+        "USERPROFILE",  # Windows
+        "TEMP",  # Windows
+        "TMP",  # Windows
+        "APPDATA",  # Windows
+        "LOCALAPPDATA",  # Windows
+        "USERNAME",  # Process identification
+        "COMPUTERNAME",  # Process identification
+    }
+)
+
+#: Provider credential environment variables that OpenCode may need to forward
+#: to model providers. Only these credential-bearing variables are allowed
+#: through to the OpenCode subprocess. All other credential-looking variables
+#: are excluded to prevent credential leakage.
+_ALLOWED_PROVIDER_CREDENTIAL_VARS = frozenset(
+    {
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GOOGLE_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "AZURE_API_KEY",
+        "COHERE_API_KEY",
+        "GROQ_API_KEY",
+        "MISTRAL_API_KEY",
+    }
+)
+
+
+def build_restricted_opencode_env() -> dict[str, str]:
+    """Build a restricted child-process environment for OpenCode subprocess execution.
+
+    Preserves required OS variables and explicitly allowed provider credential
+    variables, while excluding all other credential-bearing environment
+    variables (e.g., unrelated API keys, tokens, passwords) to prevent
+    credential leakage to the child process.
+
+    Never replaces credential values with ``[REDACTED]`` - that would break
+    authentication. Instead, unrelated credential variables are omitted
+    entirely from the child environment.
+    """
+    env: dict[str, str] = {}
+
+    # Preserve required OS environment variables if present.
+    for key in _REQUIRED_OS_ENV_VARS:
+        value = os.environ.get(key)
+        if value:
+            env[key] = value
+
+    # Preserve explicitly allowed provider credential variables if present.
+    for key in _ALLOWED_PROVIDER_CREDENTIAL_VARS:
+        value = os.environ.get(key)
+        if value:
+            env[key] = value
+
+    # Copy all other non-credential environment variables.
+    for key, value in os.environ.items():
+        if key in env:
+            continue
+        if is_credential_env_var(key):
+            # Exclude unrelated credential-bearing variables.
+            continue
+        env[key] = value
+
+    return env
 
 
 #: MCP server name used for the record test server in project config.
@@ -279,8 +354,10 @@ def verify_provider_and_credentials(model: str) -> dict[str, Any]:
         }
 
     auth_output = proc.stdout
-    # Check if the provider appears in the auth list (credentials available)
-    provider_has_credentials = provider.lower() in auth_output.lower()
+    # Check if the provider appears as a distinct entry in the auth list.
+    # Use exact word-boundary matching to avoid false positives from
+    # substring matches (e.g., "nvidia" matching "nvidia-related-entry").
+    provider_has_credentials = _provider_in_auth_output(auth_output, provider)
 
     return {
         "model": model,
@@ -288,6 +365,26 @@ def verify_provider_and_credentials(model: str) -> dict[str, Any]:
         "provider_has_credentials": provider_has_credentials,
         "provider_ready": provider_has_credentials,
     }
+
+
+def _provider_in_auth_output(auth_output: str, provider: str) -> bool:
+    """Check if a provider appears as a distinct entry in auth list output.
+
+    Uses case-insensitive exact token matching on each line to avoid false
+    positives from substring matching. Unknown or ambiguous output produces
+    False (fail-closed).
+    """
+    provider_lower = provider.lower()
+    for line in auth_output.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # Check if the provider name appears as a distinct token on the line.
+        # Split on common delimiters (whitespace, colon, equals, tab).
+        tokens = re.split(r"[\s:=,\t]+", stripped)
+        if any(token.lower() == provider_lower for token in tokens):
+            return True
+    return False
 
 
 def verify_effective_config_selects_model(config_path: Path, model: str) -> dict[str, Any]:
@@ -726,14 +823,18 @@ async def _run_opcode_session(
     cwd: str,
     timeout_seconds: int,
 ) -> tuple[int, str, str]:
-    """Run the OpenCode CLI and return (exit_code, stdout, stderr)."""
+    """Run the OpenCode CLI and return (exit_code, stdout, stderr).
+
+    Uses a restricted child-process environment that excludes unrelated
+    credential-bearing environment variables to prevent credential leakage.
+    """
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=cwd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=dict(os.environ),
+            env=build_restricted_opencode_env(),
         )
     except FileNotFoundError:
         raise RuntimeError("OpenCode CLI not found on PATH") from None
@@ -831,12 +932,12 @@ def _redact_stdout_stderr(stdout: str, stderr: str) -> tuple[str, str]:
     Only redacts values supplied at runtime via credential env var patterns.
     Never hardcodes API keys or provider credentials.
     """
-    # Collect credential-looking env var values to redact from output
+    # Collect credential-looking env var values to redact from output.
+    # Uses the shared credential detection mechanism from security.redaction
+    # for consistent pattern coverage.
     secrets: list[str] = []
     for key, value in os.environ.items():
-        if value and any(
-            p in key.upper() for p in ("API_KEY", "SECRET", "TOKEN", "PASSWORD", "CREDENTIAL")
-        ):
+        if value and is_credential_env_var(key):
             secrets.append(value)
 
     return redact(stdout, secrets), redact(stderr, secrets)

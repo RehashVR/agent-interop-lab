@@ -1,6 +1,6 @@
 [project]
 name = "agent-interop-lab"
-version = "0.1.0"
+version = "1.0.0"
 description = "The Open-Source Compatibility and Reliability Testing Platform for AI Agents."
 readme = "README.md"
 requires-python = ">=3.12"

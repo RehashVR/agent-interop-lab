@@ -33,11 +33,13 @@ from agent_interop_lab.mcp.opencode_integration_harness import (
     run_m22_integration_harness,
 )
 
-LIVE_AUTHORIZED = _is_live_authorized()
-
 
 def _require_live_mcp_authorization() -> str:
     """Enforce full live MCP interop authorization and return the explicit model.
+
+    Authorization is evaluated at test execution time (not module import
+    time) so that environment changes between import and execution are
+    correctly reflected.
 
     Reuses the shared authorization and model validation functions from the
     harness module to ensure consistency across all live entry points.
@@ -48,8 +50,8 @@ def _require_live_mcp_authorization() -> str:
     Raises:
         pytest.skip.Exception: If any authorization requirement is not met.
     """
-    # Check both authorization gates
-    if not LIVE_AUTHORIZED:
+    # Check both authorization gates at execution time
+    if not _is_live_authorized():
         pytest.skip(
             "Live MCP interop test requires both "
             "INTEROP_LIVE_OPENCODE=1 and "
@@ -85,10 +87,6 @@ def _make_test_spec(
     )
 
 
-@pytest.mark.skipif(
-    not LIVE_AUTHORIZED,
-    reason="Set INTEROP_LIVE_OPENCODE=1 and INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1 to run live MCP interop test",
-)
 @pytest.mark.asyncio
 async def test_genuine_opencode_mcp_interoperability():
     """Run genuine OpenCode + MCP interoperability test.
@@ -219,10 +217,6 @@ async def test_genuine_opencode_mcp_interoperability():
     )
 
 
-@pytest.mark.skipif(
-    not LIVE_AUTHORIZED,
-    reason="Set INTEROP_LIVE_OPENCODE=1 and INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1 to run live MCP interop test",
-)
 @pytest.mark.asyncio
 async def test_genuine_opencode_mcp_interoperability_task_variation():
     """Run a second variation with a more natural language task.

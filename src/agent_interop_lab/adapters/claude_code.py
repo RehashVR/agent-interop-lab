@@ -46,10 +46,38 @@ _CLAUDE_EXE = "claude"
 def resolve_claude_executable() -> str | None:
     """Resolve the Claude Code executable path for direct subprocess execution.
 
-    Returns the resolved native executable path, or ``None`` if Claude Code is
-    not installed.
+    On Windows, ``claude`` may resolve to a ``.cmd`` batch wrapper that cannot
+    be executed directly via ``create_subprocess_exec``. This function resolves
+    the native ``.exe`` entry point or a directly executable Node.js entry
+    point alongside the wrapper so subprocess calls can avoid the shell
+    entirely.
+
+    Returns the resolved executable path, or ``None`` if Claude Code is not
+    installed or the native executable cannot be located.
     """
-    return shutil.which(_CLAUDE_EXE)
+    claude_path = shutil.which(_CLAUDE_EXE)
+    if claude_path is None:
+        return None
+
+    # On Windows, resolve .cmd/.bat wrapper to the native .exe entry point.
+    # Reject unsupported extensions (.ps1, etc.) — fail closed unless a
+    # directly executable native entry point can be established.
+    if os.name == "nt":
+        lower = claude_path.lower()
+        if lower.endswith((".cmd", ".bat")):
+            wrapper_dir = os.path.dirname(claude_path)
+            native_exe = os.path.join(
+                wrapper_dir, "node_modules", "@anthropic", "claude-code", "bin", "claude.exe"
+            )
+            if os.path.isfile(native_exe):
+                return native_exe
+            # Native executable not found — fail closed rather than returning
+            # the .cmd wrapper (which cannot be executed without the shell).
+            return None
+        if not lower.endswith(".exe"):
+            return None
+
+    return claude_path
 
 
 def require_claude_executable() -> str:
@@ -216,69 +244,92 @@ class ClaudeCodeAdapter(Adapter):
         """Execute a standardized :class:`AgentRunRequest` through Claude Code.
 
         Returns a normalized :class:`AgentExecutionResult`.
+
+        The temporary MCP config file created by ``_build_command()`` is
+        cleaned up after command execution completes, regardless of success,
+        failure, timeout, or cancellation.
         """
         start = time.monotonic()
-        cmd = self._build_command(request)
+        mcp_config_path: str | None = None
 
         try:
-            result = await run_subprocess(cmd, request.timeout_seconds)
-        except AdapterTimeoutError as exc:
+            cmd = self._build_command(request)
+            # _build_command may have created a temp MCP config file; track
+            # it for cleanup. We look for --mcp-config in the command to find
+            # the path that was just created.
+            if "--mcp-config" in cmd:
+                mcp_idx = cmd.index("--mcp-config")
+                if mcp_idx + 1 < len(cmd):
+                    mcp_config_path = cmd[mcp_idx + 1]
+
+            try:
+                result = await run_subprocess(cmd, request.timeout_seconds)
+            except AdapterTimeoutError as exc:
+                duration = time.monotonic() - start
+                return AgentExecutionResult(
+                    agent=self.name,
+                    exit_code=None,
+                    assistant_response_status="not_received",
+                    duration_seconds=duration,
+                    status="timeout",
+                    diagnostics={"error": str(exc), "error_type": "AdapterTimeoutError"},
+                    raw_events=[],
+                )
+            except AdapterError as exc:
+                duration = time.monotonic() - start
+                return AgentExecutionResult(
+                    agent=self.name,
+                    exit_code=getattr(exc, "exit_code", None) or 0,
+                    assistant_response_status="not_received",
+                    duration_seconds=duration,
+                    status="error",
+                    diagnostics={"error": str(exc), "error_type": "AdapterExecutionError"},
+                    raw_events=[],
+                )
+
             duration = time.monotonic() - start
+            raw_stdout = result.stdout or ""
+
+            # Parse stream-JSON events (one JSON object per line).
+            events = parse_ndjson_events(raw_stdout)
+            output_parts, tool_invocations = self._parse_claude_events(events, request)
+
+            output = "\n".join(output_parts) if output_parts else raw_stdout
+
+            status: Literal["success", "failure", "error", "timeout"] = "success"
+            if result.error_type == "AdapterTimeoutError":
+                status = "timeout"
+            elif result.error is not None:
+                status = "error"
+            elif result.exit_code not in (None, 0):
+                status = "failure"
+
             return AgentExecutionResult(
                 agent=self.name,
-                exit_code=None,
-                assistant_response_status="not_received",
+                exit_code=result.exit_code or 0,
+                session_id=request.run_id,
+                assistant_response_status=("received" if output_parts else "not_received"),
+                assistant_response=output or None,
                 duration_seconds=duration,
-                status="timeout",
-                diagnostics={"error": str(exc), "error_type": "AdapterTimeoutError"},
-                raw_events=[],
+                provider_event_count=len(events),
+                tool_invocations=tool_invocations,
+                diagnostics={
+                    "error": result.error,
+                    "error_type": result.error_type,
+                    "exit_code": result.exit_code,
+                },
+                status=status,
+                raw_events=events,
             )
-        except AdapterError as exc:
-            duration = time.monotonic() - start
-            return AgentExecutionResult(
-                agent=self.name,
-                exit_code=getattr(exc, "exit_code", None) or 0,
-                assistant_response_status="not_received",
-                duration_seconds=duration,
-                status="error",
-                diagnostics={"error": str(exc), "error_type": "AdapterExecutionError"},
-                raw_events=[],
-            )
-
-        duration = time.monotonic() - start
-        raw_stdout = result.stdout or ""
-
-        # Parse stream-JSON events (one JSON object per line).
-        events = parse_ndjson_events(raw_stdout)
-        output_parts, tool_invocations = self._parse_claude_events(events, request)
-
-        output = "\n".join(output_parts) if output_parts else raw_stdout
-
-        status: Literal["success", "failure", "error", "timeout"] = "success"
-        if result.error_type == "AdapterTimeoutError":
-            status = "timeout"
-        elif result.error is not None:
-            status = "error"
-        elif result.exit_code not in (None, 0):
-            status = "failure"
-
-        return AgentExecutionResult(
-            agent=self.name,
-            exit_code=result.exit_code or 0,
-            session_id=request.run_id,
-            assistant_response_status=("received" if output_parts else "not_received"),
-            assistant_response=output or None,
-            duration_seconds=duration,
-            provider_event_count=len(events),
-            tool_invocations=tool_invocations,
-            diagnostics={
-                "error": result.error,
-                "error_type": result.error_type,
-                "exit_code": result.exit_code,
-            },
-            status=status,
-            raw_events=events,
-        )
+        finally:
+            # Clean up the temporary MCP config file after command execution
+            # completes, regardless of success, failure, timeout, or
+            # cancellation.
+            if mcp_config_path is not None:
+                try:
+                    os.unlink(mcp_config_path)
+                except OSError:
+                    pass
 
     def _parse_claude_events(
         self, events: list[dict[str, Any]], request: AgentRunRequest
