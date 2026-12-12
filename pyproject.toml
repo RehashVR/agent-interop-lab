@@ -1,11 +1,27 @@
 [project]
 name = "agent-interop-lab"
-version = "1.0.0"
+version = "1.0.1"
 description = "The Open-Source Compatibility and Reliability Testing Platform for AI Agents."
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Agent Interop Lab Contributors" }]
 license = { text = "MIT" }
+
+keywords = ["ai-agent", "mcp", "interoperability", "testing", "benchmarking", "opencode", "claude-code", "codex"]
+
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Software Development :: Quality Assurance",
+]
 
 dependencies = [
     "typer>=0.12,<0.13",
@@ -16,6 +32,11 @@ dependencies = [
     "rich>=13.9,<14",
     "jinja2>=3.1.4,<4",
 ]
+
+[project.urls]
+Homepage = "https://github.com/RehashVR/agent-interop-lab"
+Repository = "https://github.com/RehashVR/agent-interop-lab"
+Issues = "https://github.com/RehashVR/agent-interop-lab/issues"
 
 [project.optional-dependencies]
 dev = [
@@ -35,6 +56,74 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_interop_lab"]
+
+[tool.hatch.build]
+exclude = [
+    ".interop/",
+    ".pytest_cache/",
+    "__pycache__/",
+    "dist/",
+    "build/",
+    "*.egg-info/",
+    ".coverage",
+    "htmlcov/",
+    ".vscode/",
+    ".idea/",
+    "*.swp",
+    "*.swo",
+    "*~",
+    ".DS_Store",
+    "Thumbs.db",
+    "*.log",
+    "coverage.xml",
+    "junit.xml",
+    "FAILURE_CLASSIFICATION_REPORT.md",
+    "FINAL_INVESTIGATION_REPORT.md",
+    "FINAL_SUMMARY.md",
+    "MCP_TRANSPORT_RELIABILITY_MILESTONE_REPORT.md",
+    "RELEASE_READINESS_REPORT.md",
+    "STAGE1_REGRESSION_AUDIT_REPORT.md",
+    "add_*.py",
+    "check_*.py",
+    "debug_*.py",
+    "debug_out.txt",
+    "env_*.py",
+    "env_out.txt",
+    "env_report.txt",
+    "final_results.txt",
+    "final_test.txt",
+    "fix_*.py",
+    "full_fix.py",
+    "full_modified.txt",
+    "full_modified_raw.txt",
+    "full_test_results.txt",
+    "mcp_check.txt",
+    "mcp_location_out.txt",
+    "modify_harness.py",
+    "plan.py",
+    "pytest_output.txt",
+    "pytest_output2.txt",
+    "release_notes.md",
+    "scoring_template.py",
+    "temp_*.py",
+    "temp_mcp_verify/",
+    "test1.txt",
+    "test2.txt",
+    "test3.txt",
+    "test_baseline.txt",
+    "test_final.txt",
+    "test_full.txt",
+    "test_orig.txt",
+    "test_out.txt",
+    "test_results.txt",
+    "tmp_work/",
+    "tool_invocation_audit.md",
+    "verify_m6.py",
+    "wait_ci.py",
+    "audit_state.py",
+    "count_quotes.py",
+    "fix2.py",
+]
 
 [tool.ruff]
 line-length = 100

@@ -1,0 +1,281 @@
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.1)'
+        required: true
+        default: 'v1.0.1'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+
+    permissions:
+      contents: read
+
+    outputs:
+      wheel-path: ${{ steps.build.outputs.wheel-path }}
+      sdist-path: ${{ steps.build.outputs.sdist-path }}
+      tag-version: ${{ steps.tag-version.outputs.tag-version }}
+      source-commit: ${{ steps.source-commit.outputs.source-commit }}
+
+    steps:
+      - name: Check workflow dispatched from main
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "${DISPATCH_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: Publish workflow must be dispatched from refs/heads/main, got ${DISPATCH_REF}"
+            exit 1
+          fi
+
+      - name: Validate release tag format
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          echo "Requested tag: ${RELEASE_TAG}"
+          # Validate stable vMAJOR.MINOR.PATCH, reject prerelease, malformed, and leading zeros
+          if ! echo "${RELEASE_TAG}" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "ERROR: Tag '${RELEASE_TAG}' does not match stable vMAJOR.MINOR.PATCH format (prerelease, malformed, and leading zeros rejected)"
+            exit 1
+          fi
+
+      - name: Extract tag version
+        id: tag-version
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          echo "tag-version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "Package version: ${VERSION}"
+
+      - name: Checkout requested release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag }}
+
+      - name: Verify requested tag exists remotely
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! git ls-remote --exit-code --refs origin "refs/tags/${RELEASE_TAG}"; then
+            echo "ERROR: Remote tag '${RELEASE_TAG}' does not exist in origin"
+            exit 1
+          fi
+
+      - name: Verify tag ancestry from origin/main
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          TAG_COMMIT=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+          MAIN_COMMIT=$(git rev-parse origin/main)
+          echo "Tag commit: ${TAG_COMMIT}"
+          echo "Main commit: ${MAIN_COMMIT}"
+          if ! git merge-base --is-ancestor "${TAG_COMMIT}" "${MAIN_COMMIT}"; then
+            echo "ERROR: Tag '${RELEASE_TAG}' commit is not reachable from origin/main"
+            exit 1
+          fi
+
+      - name: Export validated source commit
+        id: source-commit
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          SOURCE_COMMIT=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+          echo "source-commit=${SOURCE_COMMIT}" >> $GITHUB_OUTPUT
+          echo "Source commit: ${SOURCE_COMMIT}"
+
+      - name: Setup Python
+        uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+        with:
+          version: "0.11.29"
+
+      - name: Install locked dependencies
+        run: uv sync --locked --all-groups --extra dev
+
+      - name: Verify tag-to-package-version equality
+        env:
+          TAG_VERSION: ${{ steps.tag-version.outputs.tag-version }}
+        run: |
+          python .github/check_version_parity.py "${TAG_VERSION}"
+
+      - name: Run lint check
+        run: uv run ruff check src/ tests/
+
+      - name: Run format check
+        run: uv run ruff format --check src/ tests/
+
+      - name: Run MyPy strict
+        run: uv run mypy src/ --strict
+
+      - name: Run test suite
+        run: uv run pytest
+
+      - name: Run Mock benchmark
+        run: uv run interop benchmark run tests/integration/benchmarks/suites/mcp_reliability_v1.yaml --agent mock
+
+      - name: Build distributions
+        id: build
+        run: |
+          uv build --sdist --wheel
+          WHEEL=$(ls -1 dist/*.whl | head -1)
+          SDIST=$(ls -1 dist/*.tar.gz | head -1)
+          echo "wheel-path=${WHEEL}" >> $GITHUB_OUTPUT
+          echo "sdist-path=${SDIST}" >> $GITHUB_OUTPUT
+          echo "Wheel: ${WHEEL}"
+          echo "SDIST: ${SDIST}"
+
+      - name: Upload distribution artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: distributions-3.12
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Inspect wheel for unwanted files
+        run: python .github/inspect_wheel.py "${{ steps.build.outputs.wheel-path }}"
+
+      - name: Inspect sdist for unwanted files
+        run: python .github/inspect_sdist.py "${{ steps.build.outputs.sdist-path }}"
+
+  testpypi-publish:
+    name: TestPyPI Publish
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/agent-interop-lab
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        with:
+          python-version: "3.12"
+
+      - name: Download distributions from build job
+        uses: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
+        with:
+          name: distributions-3.12
+          path: dist
+
+      - name: Publish to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  testpypi-verify:
+    name: TestPyPI Verify
+    needs: [build, testpypi-publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout the validated source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.build.outputs.source-commit }}
+
+      - name: Verify checked-out commit matches expected source commit
+        env:
+          EXPECTED_SOURCE_COMMIT: ${{ needs.build.outputs.source-commit }}
+        run: |
+          set -euo pipefail
+          ACTUAL_COMMIT=$(git rev-parse HEAD)
+          echo "Expected source commit: ${EXPECTED_SOURCE_COMMIT}"
+          echo "Actual HEAD commit: ${ACTUAL_COMMIT}"
+          if [ "${ACTUAL_COMMIT}" != "${EXPECTED_SOURCE_COMMIT}" ]; then
+            echo "ERROR: Checked-out commit '${ACTUAL_COMMIT}' does not match expected source commit '${EXPECTED_SOURCE_COMMIT}'"
+            exit 1
+          fi
+
+      - name: Setup Python
+        uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        with:
+          python-version: "3.12"
+
+      - name: Install pip
+        run: python -m pip install --upgrade pip
+
+      - name: Install runtime dependencies from PyPI
+        run: pip install "typer>=0.12,<0.13" "click>=8.0,<8.1" "pydantic>=2.10,<3" "pyyaml>=6.0.2,<7" "mcp>=1.30.0,<2" "rich>=13.9,<14" "jinja2>=3.1.4,<4"
+
+      - name: Install agent-interop-lab from TestPyPI (no deps)
+        env:
+          TAG_VERSION: ${{ needs.build.outputs.tag-version }}
+        run: pip install --index-url https://test.pypi.org/simple/ --no-deps "agent-interop-lab==${TAG_VERSION}"
+
+      - name: Confirm installed version and location
+        env:
+          EXPECTED_VERSION: ${{ needs.build.outputs.tag-version }}
+        run: python .github/verify_installation.py
+
+      - name: Run interop --help
+        run: interop --help
+
+      - name: Run interop doctor
+        run: interop doctor
+
+      - name: Run deterministic Mock benchmark
+        run: interop benchmark run tests/integration/benchmarks/suites/mcp_reliability_v1.yaml --agent mock
+
+      - name: Verify benchmark result is 10/10
+        run: python .github/check_benchmark_result.py .interop/benchmarks/mcp_reliability_v1.json
+
+  pypi-publish:
+    name: PyPI Publish
+    needs: testpypi-verify
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/agent-interop-lab
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        with:
+          python-version: "3.12"
+
+      - name: Download the same build artifact
+        uses: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
+        with:
+          name: distributions-3.12
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          repository-url: https://pypi.org/legacy/

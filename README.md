@@ -46,11 +46,21 @@ and stores reproducible results under `.interop/runs/`.
 
 ## Installation
 
+### End users
+
+```bash
+pip install agent-interop-lab
+```
+
+This installs the `interop` command-line tool and its runtime dependencies.
+
+### Developers
+
 ```powershell
 uv sync --extra dev
 ```
 
-This installs the package and dev dependencies into `.venv`.
+This installs the package and development dependencies into `.venv` for contributing.
 
 ## Quickstart
 
@@ -88,14 +98,22 @@ Windows, Linux, and macOS:
 
 | Check | Command | Result |
 |-------|---------|--------|
-| Unit + integration tests | `uv run pytest` | 92 passed, 3 skipped |
-| Coverage | `uv run pytest --cov=src/agent_interop_lab` | 80% overall |
+| Unit + integration tests | `uv run pytest` | 291 passed, 7 skipped, 0 failed |
 | Lint | `uv run ruff check src tests` | Clean |
 | Format | `uv run ruff format --check src tests` | Clean |
 | Static types | `uv run mypy src --strict` | Clean |
 
-The 3 skipped tests are: 1 optional live OpenCode integration test and 2 live
-model authorization-gated tests. Run them only when explicitly opted in:
+Test results above are local verification results on the current release; they
+are not guaranteed to be identical on every operating system.
+
+The 7 skipped tests are environment-dependent:
+- 5 tests require live OpenCode authorization
+  (`INTEROP_LIVE_OPENCODE=1` and `INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1`)
+- 1 test is Windows-specific behavior
+- 1 test requires live MCP interop authorization
+  (`INTEROP_LIVE_OPENCODE=1` and `INTEROP_LIVE_OPENCODE_ALLOW_MODEL_CALL=1`)
+
+Run them only when explicitly opted in:
 
 ```powershell
 $env:INTEROP_LIVE_OPENCODE="1"

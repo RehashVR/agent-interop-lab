@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.0.1] — 2026-12-12
+
+### Packaging Release
+
+- Distribution metadata corrected: project.urls, project.classifiers, project.keywords added
+- Build artifact hygiene: 44 exclude patterns added to prevent diagnostic files in sdist
+- Distribution acceptance checks completed: wheel and sdist both clean of unwanted files
+- Quality checks verified: 291 passed, 7 skipped, 0 failed; ruff lint/format clean; mypy strict clean
+- Package indexed and ready for PyPI publication (automation prepared, not published)
+
+## [1.0.0] — 2026-12-10
+
+### Stable Release
+
+- All CI jobs pass across Ubuntu, Windows, and macOS (lint, tests, MyPy, mock benchmark)
+- M6 security hardening complete: 50/50 regression tests passing, zero introduced failures
+- Version metadata corrected to 1.0.0 across pyproject.toml, __init__.py, uv.lock
+- Ruff lint/format and MyPy strict clean on source files
+- Mock benchmark: 10/10 tasks passing
+- Complete package metadata: project URLs, classifiers, keywords added
+- Build artifact hygiene: exclude patterns added to prevent diagnostic files in sdist
+
 ## [0.2.1] — 2026-12-01 (M2.2 Real Agent Interoperability)
 
 ### Added
