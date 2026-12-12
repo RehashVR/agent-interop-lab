@@ -57,10 +57,11 @@ flowchart TD
 - Has `id-token: write` scoped to this job only (OIDC).
 - **No repository checkout** — consumes only the distribution artifact from the build job.
 - **Downloads the exact build artifact** (`distributions-3.12`) via `actions/download-artifact`.
-- Executes the official `pypa/gh-action-pypi-publish` action (pinned to v1.14.3).
+- **Runs existing-artifact SHA256 preflight** via `.github/verify_testpypi_existing.py` — compares local distribution digests against TestPyPI's JSON API before any upload.
+- Executes the official `pypa/gh-action-pypi-publish` action (pinned to v1.14.3) with `skip-existing: true` — distributions already present on TestPyPI with matching digests are skipped.
+- Publication is to TestPyPI's official endpoint (`https://test.pypi.org/legacy/`).
 - **Does not** run tests, benchmarks, package builds, or unrelated scripts.
 - **Does not** use API tokens, usernames, or passwords.
-- Publication is to TestPyPI's official endpoint (`https://test.pypi.org/legacy/`).
 
 **TESTPYPI-VERIFY**
 - Depends on successful `build` and `testpypi-publish`.
@@ -83,6 +84,8 @@ flowchart TD
 - **No repository checkout** — consumes only the distribution artifact from the build job.
 - **Downloads the same build artifact** (`distributions-3.12`) via `actions/download-artifact`.
 - **Publishes the exact same wheel and sdist** that passed TestPyPI verification.
+- Uses `pypa/gh-action-pypi-publish` at its **documented default production endpoint** (`https://upload.pypi.org/legacy/`) — no explicit `repository-url` is set, so `skip-existing` is **not** enabled.
+- **Strict duplicate rejection:** If version 1.0.1 already exists on PyPI, the publish action fails loudly — production publication never silently skips or overwrites.
 - **Does not** rebuild or modify either distribution.
 - **Does not** run unrelated commands in the publishing job.
 - **Does not** use API tokens, usernames, or passwords.
@@ -139,6 +142,20 @@ To guarantee that TestPyPI verification tests the exact same source that was bui
 4. The validated package version is exported as `tag-version` and consumed by `testpypi-verify` via `needs.build.outputs.tag-version`.
 
 This commit pinning eliminates any risk that verification runs against a different source revision than the one that was built and tested.
+
+### TestPyPI Existing-Artifact Preflight
+
+Before publishing to TestPyPI, the workflow runs `.github/verify_testpypi_existing.py` to compare SHA256 digests of local distributions against existing TestPyPI artifacts:
+
+1. Queries `https://test.pypi.org/pypi/agent-interop-lab/{version}/json` for the package version.
+2. If the version does not exist (HTTP 404), initial upload is permitted.
+3. If an existing distribution has the same filename and SHA256, it is safe to skip (the publish action's `skip-existing: true` handles it).
+4. If an existing distribution has the same filename but a different SHA256, the job fails — mismatched content is never silently overwritten.
+5. If an unexpected HTTP response occurs (other than 404), the job fails clearly.
+
+This preflight runs **before** the TestPyPI publish action, which is invoked with `skip-existing: true` to skip already-uploaded artifacts with matching digests.
+
+**Note:** `skip-existing` is set **only** on the TestPyPI publish action. Production PyPI publishing does not use `skip-existing`, so if a version already exists on PyPI, the publish action fails loudly.
 
 ---
 
