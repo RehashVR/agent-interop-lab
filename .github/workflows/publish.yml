@@ -31,11 +31,11 @@ jobs:
     steps:
       - name: Check workflow dispatched from main
         env:
-          GITHUB_REF: ${{ github.ref }}
+          DISPATCH_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-            echo "ERROR: Publish workflow must be dispatched from refs/heads/main, got ${GITHUB_REF}"
+          if [ "${DISPATCH_REF}" != "refs/heads/main" ]; then
+            echo "ERROR: Publish workflow must be dispatched from refs/heads/main, got ${DISPATCH_REF}"
             exit 1
           fi
 
@@ -45,9 +45,9 @@ jobs:
         run: |
           set -euo pipefail
           echo "Requested tag: ${RELEASE_TAG}"
-          # Validate stable vMAJOR.MINOR.PATCH, reject prerelease and malformed
-          if ! echo "${RELEASE_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "ERROR: Tag '${RELEASE_TAG}' does not match stable vMAJOR.MINOR.PATCH format (prerelease rejected)"
+          # Validate stable vMAJOR.MINOR.PATCH, reject prerelease, malformed, and leading zeros
+          if ! echo "${RELEASE_TAG}" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "ERROR: Tag '${RELEASE_TAG}' does not match stable vMAJOR.MINOR.PATCH format (prerelease, malformed, and leading zeros rejected)"
             exit 1
           fi
 
@@ -83,8 +83,8 @@ jobs:
           RELEASE_TAG: ${{ github.event.inputs.tag }}
         run: |
           set -euo pipefail
-          git fetch origin main --depth=1
-          TAG_COMMIT=$(git rev-parse "refs/tags/${RELEASE_TAG}")
+          git fetch origin main
+          TAG_COMMIT=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
           MAIN_COMMIT=$(git rev-parse origin/main)
           echo "Tag commit: ${TAG_COMMIT}"
           echo "Main commit: ${MAIN_COMMIT}"
