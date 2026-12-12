@@ -214,9 +214,10 @@ pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
 **Other third-party actions used in the workflow** are also pinned to verified commit SHAs:
 
 - `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1`
+- `actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0` (v7.1.0)
 - `actions/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9`
-- `actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e`
-- `actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a`
+- `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333` (v8.0.2)
+- `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2)
 
 ---
 
