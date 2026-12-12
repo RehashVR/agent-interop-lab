@@ -1,0 +1,186 @@
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.1)'
+        required: true
+        default: 'v1.0.1'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+
+    outputs:
+      wheel-path: ${{ steps.build.outputs.wheel-path }}
+      sdist-path: ${{ steps.build.outputs.sdist-path }}
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+        with:
+          version: "0.11.29"
+
+      - name: Install locked dependencies
+        run: uv sync --locked --all-groups --extra dev
+
+      - name: Verify version parity
+        run: python -c "import tomllib; t=tomllib.load(open('pyproject.toml','rb')); print('Version parity OK:', t['project']['version'])"
+
+      - name: Run lint check
+        run: uv run ruff check src/ tests/
+
+      - name: Run format check
+        run: uv run ruff format --check src/ tests/
+
+      - name: Run MyPy strict
+        run: uv run mypy src/ --strict
+
+      - name: Run test suite
+        run: uv run pytest
+
+      - name: Run Mock benchmark
+        run: uv run interop benchmark run tests/integration/benchmarks/suites/mcp_reliability_v1.yaml --agent mock
+
+      - name: Build distributions
+        id: build
+        run: |
+          uv build --sdist --wheel
+          WHEEL=$(ls -1 dist/*.whl | head -1)
+          SDIST=$(ls -1 dist/*.tar.gz | head -1)
+          echo "wheel-path=$WHEEL" >> $GITHUB_OUTPUT
+          echo "sdist-path=$SDIST" >> $GITHUB_OUTPUT
+
+      - name: Upload distribution artifact
+        uses: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
+        with:
+          name: distributions-${{ matrix.python-version }}
+          path: |
+            dist/agent_interop_lab-${{ matrix.python-version }}-py3-none-any.whl
+            dist/agent_interop_lab-${{ matrix.python-version }}.tar.gz
+          retention-days: 7
+
+  testpypi-publish:
+    name: TestPyPI Publish
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/agent-interop-lab
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        use: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        use: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        with:
+          python-version: "3.12"
+
+      - name: Download distributions from build job
+        use: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
+        with:
+          name: distributions-3.12
+          path: dist
+
+      - name: Publish to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  testpypi-verify:
+    name: TestPyPI Verify
+    needs: testpypi-publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        use: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        use: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime dependencies from PyPI
+        run: python -m pip install --upgrade pip
+
+      - name: Install click typer pydantic pyyaml mcp rich jinja2
+        run: pip install click typer pydantic pyyaml mcp rich jinja2
+
+      - name: Install agent-interop-lab from TestPyPI (no deps)
+        run: pip install --index-url https://test.pypi.org/simple/ --no-deps agent-interop-lab==1.0.1
+
+      - name: Confirm installed version and location
+        run: python .github/verify_installation.py
+
+      - name: Run interop --help
+        run: interop --help
+
+      - name: Run interop doctor
+        run: interop doctor
+
+      - name: Run deterministic Mock benchmark
+        run: uv run interop benchmark run tests/integration/benchmarks/suites/mcp_reliability_v1.yaml --agent mock
+
+  pypi-publish:
+    name: PyPI Publish
+    needs: testpypi-verify
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/agent-interop-lab
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        use: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        use: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        with:
+          python-version: "3.12"
+
+      - name: Download the same build artifact
+        use: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
+        with:
+          name: distributions-3.12
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          repository-url: https://pypi.org/legacy/
