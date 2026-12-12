@@ -18,7 +18,7 @@ build  →  testpypi-publish  →  testpypi-verify  →  pypi-publish
 
 The workflow is triggered exclusively via `workflow_dispatch`. The operator supplies a release tag (e.g. `v1.0.1`), and the workflow validates the tag, builds the distributions, publishes to TestPyPI, verifies the installation, and then (upon approval) publishes to PyPI.
 
-#### Four-Job Dependency Graph
+### Four-Job Dependency Graph
 
 ```mermaid
 flowchart TD
@@ -32,7 +32,7 @@ flowchart TD
     style E fill:#salmon,stroke:#red,stroke-width:2px
 ```
 
-#### Job Responsibilities
+### Job Responsibilities
 
 **BUILD**
 - **Restricted to `refs/heads/main`**: rejects dispatch from any other branch.
@@ -41,7 +41,7 @@ flowchart TD
 - **Checks out the requested tag** with full Git history (not the default branch).
 - **Verifies the requested tag exists remotely** in origin.
 - **Verifies tag commit is reachable from `origin/main`**.
-- **Verifies version parity** across `pyproject.toml`, `__init__.py`, and `uv.lock`.
+- **Verifies tag-to-package-version equality**: the version derived from the tag (strip `v` prefix) must match `project.version` in `pyproject.toml`, `__version__` in `src/agent_interop_lab/__init__.py`, and the `agent-interop-lab` package entry version in `uv.lock`.
 - Runs offline checks: `ruff check`, `ruff format --check`, `mypy --strict`, `pytest`.
 - Runs the deterministic Mock benchmark (`mcp_reliability_v1.yaml` with `--agent mock`).
 - **Builds wheel and sdist exactly once** via `uv build --sdist --wheel`.
@@ -53,7 +53,8 @@ flowchart TD
 - Depends on `build`.
 - Uses GitHub environment `testpypi`.
 - Has `id-token: write` scoped to this job only (OIDC).
-- **Downloads the exact build artifact** from the build job.
+- **No repository checkout** — consumes only the distribution artifact from the build job.
+- **Downloads the exact build artifact** (`distributions-3.12`) via `actions/download-artifact`.
 - Executes the official `pypa/gh-action-pypi-publish` action (pinned to v1.14.3).
 - **Does not** run tests, benchmarks, package builds, or unrelated scripts.
 - **Does not** use API tokens, usernames, or passwords.
@@ -66,17 +67,18 @@ flowchart TD
 - Creates a clean Python 3.12 environment.
 - Installs runtime dependencies from the **official PyPI index** using `pip install` with version constraints from `pyproject.toml`.
 - **Installs** `agent-interop-lab==<tag-version>` from TestPyPI using `--no-deps` (version derived from the validated release tag, `v` prefix stripped).
-- **Confirms** the installed version and that the package is in `site-packages`, not the repository source tree.
+- **Confirms** the installed version and that the package is in `site-packages`, not the repository source tree (`.github/verify_installation.py`).
 - **Runs** `interop --help` and `interop doctor`.
 - **Runs** the deterministic Mock benchmark using the installed interop executable directly (not `uv run`).
-- **Requires all 10 benchmark tasks to pass.**
+- **Verifies benchmark result is 10/10** via `.github/check_benchmark_result.py` (requires total_tasks=10, passed_tasks=10, failed_tasks=0, error_tasks=0, timeout_tasks=0).
 - **Fails** the workflow if any validation step fails.
 
 **PYPI-PUBLISH**
 - Depends on successful `testpypi-verify`.
 - Uses protected GitHub environment `pypi`.
 - Has `id-token: write` scoped to this job only (OIDC).
-- **Downloads the same build artifact** (no rebuilding).
+- **No repository checkout** — consumes only the distribution artifact from the build job.
+- **Downloads the same build artifact** (`distributions-3.12`) via `actions/download-artifact`.
 - **Publishes the exact same wheel and sdist** that passed TestPyPI verification.
 - **Does not** rebuild or modify either distribution.
 - **Does not** run unrelated commands in the publishing job.
@@ -99,13 +101,44 @@ The manually supplied release tag must satisfy all of the following:
 
 - **Workflow dispatched from `refs/heads/main`**: The build job rejects any dispatch from another branch.
 - **Match a stable** `v`-prefixed semantic version (e.g. `v1.0.1`; `v1.0.1-alpha` or `1.0.1` without `v` prefix are rejected).
-- **Exist remotely** in the repository (verified via `git ls-remote --tags origin`).
+- **Exist remotely** in the repository (verified via `git ls-remote --exit-code --refs origin "refs/tags/${RELEASE_TAG}"`).
 - **Resolve to a commit** reachable from `origin/main` (verified via `git merge-base --is-ancestor`).
-- **Match package version metadata**: the version in `pyproject.toml` (after stripping the `v` prefix) must match the version in `__init__.py`, and both must match `uv.lock`. No prerelease versions allowed.
+- **Match package version metadata**: the version derived from the tag (strip `v` prefix) must match `project.version` in `pyproject.toml`, `__version__` in `src/agent_interop_lab/__init__.py`, and the `agent-interop-lab` package entry version in `uv.lock`. No prerelease versions allowed.
 
 The workflow checks out the requested tag rather than the default branch. Feature-branch-only tags are rejected because the tag commit must be an ancestor of `origin/main`.
 
 The package version used for TestPyPI installation is derived from the tag by stripping the `v` prefix (e.g. `v1.0.1` → `1.0.1`).
+
+### Shell-safe input handling
+
+The `github.event.inputs.tag` value is never interpolated directly into shell commands. Instead, it is passed through job-level `env:` blocks as `RELEASE_TAG`, and shell steps reference `$RELEASE_TAG` with `set -euo pipefail`. This prevents shell injection from adversarial tag inputs.
+
+---
+
+## Tag-to-Package-Version Equality
+
+The build job validates that four values are identical:
+
+1. Version extracted from the requested tag (strip `v` prefix)
+2. `project.version` in `pyproject.toml`
+3. `__version__` in `src/agent_interop_lab/__init__.py`
+4. Version of the `agent-interop-lab` package entry in `uv.lock`
+
+This check runs **before** any distribution is built. A mismatch stops the workflow immediately. The validated tag version is exported as a job output (`tag-version`) and used by downstream jobs to install the correct package version from TestPyPI.
+
+---
+
+## Benchmark Result Enforcement
+
+After running the deterministic Mock benchmark in `testpypi-verify`, the workflow executes `.github/check_benchmark_result.py` against the generated suite report (`.interop/benchmarks/mcp_reliability_v1.json`). The helper requires:
+
+- `total_tasks == 10`
+- `passed_tasks == 10`
+- `failed_tasks == 0`
+- `error_tasks == 0`
+- `timeout_tasks == 0`
+
+Any deviation causes the helper to exit nonzero, which fails the `testpypi-verify` job and prevents `pypi-publish` from running.
 
 ---
 
@@ -131,30 +164,14 @@ Two protected environments must be created in the GitHub repository:
 | `testpypi` | <https://test.pypi.org/p/agent-interop-lab> | - Require review before running<br>- OIDC authentication |
 | `pypi` | <https://pypi.org/p/agent-interop-lab> | - **Require review before running** (human approval)<br>- OIDC authentication |
 
-**Trusted Publisher Registration** (on the respective platforms):
+### Trusted Publisher Registration (on the respective platforms)
 
 | Platform | Owner | Repository | Workflow |
 |---|---|---|---|
 | TestPyPI | `RehashVR` | `agent-interop-lab` | `publish.yml` |
 | PyPI | `RehashVR` | `agent-interop-lab` | `publish.yml` |
 
-**Do not claim Trusted Publishing is configured merely because the workflow exists.** The GitHub environments and OIDC configuration must be set up in the dashboard.
-
----
-
-## Version Validation in the Workflow
-
-Before publishing, the `build` job validates:
-
-| Check | Description |
-|---|---|
-| Tag existence | The requested tag must exist in the repository. |
-| Tag-to-commit mapping | The tag must point to a commit reachable from `origin/main`. |
-| Version parity | `pyproject.toml` version must match `__init__.py` and `uv.lock`. |
-| No prerelease | The version must not be a pre-release suffix (e.g. `a0`, `rc1`). |
-| Version consistency | After stripping the `v` prefix from the tag, the version must match `pyproject.toml`. |
-
-The workflow **only proceeds** when run from `refs/heads/main`.
+**Do not claim Trusted Publishing is configured merely because the workflow exists.** The GitHub environments and OIDC configuration must be set up in the dashboard. There is no direct evidence that these configurations have been completed.
 
 ---
 
@@ -196,10 +213,14 @@ pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
 - [x] `build` job has no `id-token: write` permission — read-only.
 - [x] `testpypi-verify` has `contents: read` — strictly read-only.
 - [x] `testpypi-publish` and `pypi-publish` have `id-token: write` scoped to their jobs only.
+- [x] `testpypi-publish` and `pypi-publish` have no repository checkout step.
 - [x] No API tokens, usernames, or passwords in the workflow YAML.
 - [x] `pypa/gh-action-pypi-publish` action is pinned to v1.14.3 SHA.
 - [x] Distributions built once in `build` job; reused by subsequent jobs without rebuilding.
 - [x] Release-tag validation occurs before any publication step.
+- [x] Tag-to-package-version equality verified (tag, pyproject.toml, __init__.py, uv.lock).
+- [x] Shell-safe tag handling via env vars (no direct shell interpolation).
+- [x] Benchmark result enforced to 10/10 before PyPI publication.
 - [x] `testpypi-verify` cannot be skipped while `pypi-publish` proceeds (strict dependency).
 - [x] `pypi-publish` cannot proceed without successful `testpypi-verify`.
 - [x] Human approval is required through the protected `pypi` environment.
@@ -224,7 +245,7 @@ pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
 - [ ] Verify `pypa/gh-action-pypi-publish` action is available at the pinned SHA.
 - [ ] Confirm no `TESTPYPI_API_TOKEN` or `PYPI_API_TOKEN` secrets are needed (OIDC only).
 - [ ] Ensure the repository version is `1.0.1` with consistent `pyproject.toml`, `__init__.py`, and `uv.lock`.
-- [ ] Ensure the `verify_installation.py` script exists at `.github/verify_installation.py`.
+- [ ] Ensure all helper scripts exist at `.github/verify_installation.py`, `.github/check_version_parity.py`, `.github/check_benchmark_result.py`, `.github/inspect_wheel.py`, `.github/inspect_sdist.py`.
 
 ---
 
@@ -232,30 +253,6 @@ pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
 
 **PASS — SECURE PUBLISHING PIPELINE READY** (pending GitHub environment setup).
 
-The pipeline is fully implemented, validated, and documented. All four jobs are designed for secure, manual publication with OIDC, proper version validation, and immutable distribution guarantees. The workflow cannot publish automatically, requires human approval for PyPI, and follows the specified four-job architecture with strict permission boundaries.
-
----
-
-## Files Created
-
-| File | Purpose |
-|---|---|
-| `.github/workflows/publish.yml` | Four-job publishing workflow (build → testpypi-publish → testpypi-verify → pypi-publish) |
-| `PUBLISHING.md` | Full documentation of architecture, trusted publisher config, release-tag validation, and security review |
-| `.github/verify_installation.py` | Verification script for TestPyPI installation (checks version, site-packages location) |
-| `.github/check_version_parity.py` | Version parity check script (pyproject.toml, __init__.py, uv.lock) |
-| `.github/inspect_wheel.py` | Wheel artifact inspection for unwanted files |
-| `.github/inspect_sdist.py` | SDist artifact inspection for unwanted files |
-
----
-
-## Git Status
-
-- **Branch**: `chore/pypi-readiness`
-- **HEAD**: `b5b471f927657ef56fffbc4b899e099a0654c9f8`
-- **Main (v1.0.0)**: `ec27adb7335aa9cf2c827c78e7be9eab13e479fd` — **untouched**
-- **New files**: `publish.yml`, `PUBLISHING.md`, `verify_installation.py`, `check_version_parity.py`, `inspect_wheel.py`, `inspect_sdist.py`
-- **Modified files**: `publish.yml`, `verify_installation.py`
-- **Untracked diagnostic files**: Preserved (60+ files not staged)
+The pipeline is fully implemented, validated, and documented. All four jobs are designed for secure, manual publication with OIDC, proper version validation, tag-to-package-version equality, shell-safe input handling, artifact-only publishing jobs, and 10/10 benchmark result enforcement. The workflow cannot publish automatically, requires human approval for PyPI, and follows the specified four-job architecture with strict permission boundaries.
 
 ---
