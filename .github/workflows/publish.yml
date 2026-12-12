@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   build:
@@ -24,14 +25,12 @@ jobs:
       wheel-path: ${{ steps.build.outputs.wheel-path }}
       sdist-path: ${{ steps.build.outputs.sdist-path }}
 
-    permissions:
-      contents: read
-
     steps:
-      - name: Checkout repository
+      - name: Checkout repository with full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
@@ -47,7 +46,7 @@ jobs:
         run: uv sync --locked --all-groups --extra dev
 
       - name: Verify version parity
-        run: python -c "import tomllib; t=tomllib.load(open('pyproject.toml','rb')); print('Version parity OK:', t['project']['version'])"
+        run: python .github/check_version_parity.py
 
       - name: Run lint check
         run: uv run ruff check src/ tests/
@@ -74,13 +73,20 @@ jobs:
           echo "sdist-path=$SDIST" >> $GITHUB_OUTPUT
 
       - name: Upload distribution artifact
-        uses: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: distributions-${{ matrix.python-version }}
           path: |
             dist/agent_interop_lab-${{ matrix.python-version }}-py3-none-any.whl
             dist/agent_interop_lab-${{ matrix.python-version }}.tar.gz
           retention-days: 7
+          if-no-files-found: error
+
+      - name: Inspect wheel for unwanted files
+        run: python .github/inspect_wheel.py
+
+      - name: Inspect sdist for unwanted files
+        run: python .github/inspect_sdist.py
 
   testpypi-publish:
     name: TestPyPI Publish
@@ -93,10 +99,11 @@ jobs:
       id-token: write
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository with full history
         use: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup Python
         use: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
@@ -122,10 +129,11 @@ jobs:
       contents: read
 
     steps:
-      - name: Checkout repository
+      - name: Checkout the validated release tag
         use: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup Python
         use: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670

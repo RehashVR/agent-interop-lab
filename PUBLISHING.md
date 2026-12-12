@@ -32,26 +32,25 @@ flowchart TD
     style E fill:#salmon,stroke:#red,stroke-width:2px
 ```
 
----
-
 #### Job Responsibilities
 
 **BUILD**
 - Reads the repository (read-only `contents: read`).
-- Validates the requested release tag exists and is reachable from `origin/main`.
-- Verifies version parity across `pyproject.toml`, `__init__.py`, and `uv.lock`.
+- **Validates the requested release tag**: tag must be `v`-prefixed semver, exist remotely, resolve to a commit reachable from `origin/main`, and match package version metadata.
+- **Checks out the requested tag** with full Git history (not the default branch).
+- **Verifies version parity** across `pyproject.toml`, `__init__.py`, and `uv.lock`.
 - Runs offline checks: `ruff check`, `ruff format --check`, `mypy --strict`, `pytest`.
 - Runs the deterministic Mock benchmark (`mcp_reliability_v1.yaml` with `--agent mock`).
-- Builds wheel and sdist **exactly once** via `uv build --sdist --wheel`.
-- Inspects built distributions for unwanted diagnostic files.
-- Uploads one uniquely named artifact (`distributions-<python-version>`) containing both distributions.
+- **Builds wheel and sdist exactly once** via `uv build --sdist --wheel`.
+- **Inspects built distributions** for unwanted diagnostic files (`__pycache__`, `.pytest_cache`, `venv`, `interop`).
+- **Uploads one uniquely named artifact** (`distributions-<python-version>`) containing both distributions via `actions/upload-artifact`.
 - No `id-token: write` permission — read-only.
 
 **TESTPYPI-PUBLISH**
 - Depends on `build`.
 - Uses GitHub environment `testpypi`.
 - Has `id-token: write` scoped to this job only (OIDC).
-- Downloads the exact build artifact.
+- **Downloads the exact build artifact** from the build job.
 - Executes the official `pypa/gh-action-pypi-publish` action (pinned to v1.14.3).
 - **Does not** run tests, benchmarks, package builds, or unrelated scripts.
 - **Does not** use API tokens, usernames, or passwords.
@@ -59,22 +58,24 @@ flowchart TD
 
 **TESTPYPI-VERIFY**
 - Depends on successful `testpypi-publish`.
-- Read-only permissions (`id-token: none`).
+- **Read-only permissions** (`contents: read`, no `id-token: write`).
+- **Checks out the same validated release tag** so benchmark fixtures are available.
 - Creates a clean Python 3.12 environment.
-- Installs runtime dependencies from the **official PyPI index** (`pip install ... --upgrade pip`, `pip install click typer ...`).
-- Installs `agent-interop-lab==1.0.1` from TestPyPI using `--no-deps` (avoids dependency-confusion risks from mixing TestPyPI and PyPI indexes).
-- Confirms the installed version and that the package is in `site-packages`, not the repository source tree.
-- Runs `interop --help` and `interop doctor`.
-- Runs the deterministic Mock benchmark; requires **10/10 tasks** to pass.
+- Installs runtime dependencies from the **official PyPI index** (e.g., `pip install click typer pydantic pyyaml mcp rich jinja2`).
+- **Installs** `agent-interop-lab==1.0.1` from TestPyPI using `--no-deps` (avoids dependency-confusion risks from mixing TestPyPI and PyPI indexes).
+- **Confirms** the installed version and that the package is in `site-packages`, not the repository source tree.
+- **Runs** `interop --help` and `interop doctor`.
+- **Runs** the deterministic Mock benchmark using the installed interop executable directly (not `uv run`).
+- **Requires 10/10** benchmark tasks to pass.
 - Uses bounded retries for TestPyPI indexing delays (the benchmark command itself validates correctness).
-- Fails the workflow if any validation step fails.
+- **Fails** the workflow if any validation step fails.
 
 **PYPI-PUBLISH**
 - Depends on successful `testpypi-verify`.
 - Uses protected GitHub environment `pypi`.
 - Has `id-token: write` scoped to this job only (OIDC).
-- Downloads the **same** build artifact (no rebuilding).
-- Publishes the exact same wheel and sdist that passed TestPyPI verification.
+- **Downloads the same build artifact** (no rebuilding).
+- **Publishes the exact same wheel and sdist** that passed TestPyPI verification.
 - **Does not** rebuild or modify either distribution.
 - **Does not** run unrelated commands in the publishing job.
 - **Does not** use API tokens, usernames, or passwords.
@@ -84,9 +85,9 @@ flowchart TD
 
 ## Trigger
 
-- **`workflow_dispatch`** only — no on-push, no pull request triggers.
+- **`workflow_dispatch`** only — no on-push or pull request triggers.
 - The operator enters a **release tag** (e.g. `v1.0.1`) when starting the workflow.
-- The workflow validates the tag before proceeding (see "Release Tag Validation" below).
+- The workflow **validates the tag before proceeding** (see "Release Tag Validation" below).
 
 ---
 
@@ -94,13 +95,15 @@ flowchart TD
 
 The manually supplied release tag must satisfy all of the following:
 
-- Match a **stable** `v`-prefixed semantic version (e.g. `v1.0.1`; `v1.0.1-alpha` or `1.0.1` without `v` prefix are rejected).
+- **Match a stable** `v`-prefixed semantic version (e.g. `v1.0.1`; `v1.0.1-alpha` or `1.0.1` without `v` prefix are rejected).
 - **Exist remotely** in the repository (the workflow checks out the tag, not the default branch).
-- **Resolve to a commit reachable from** `origin/main`.
+- **Resolve to a commit** reachable from `origin/main`.
 - **Match package version metadata**: the version in `pyproject.toml` (after stripping the `v` prefix) must match the version in `__init__.py`, and both must match `uv.lock`. No prerelease versions allowed (e.g. `1.0.1a0` fails).
 - **Not be a tag already used for a different package version** — the workflow checks that the tag's commit corresponds to the expected version.
 
 The workflow **checks out the requested tag** rather than assuming the default branch is the release source. Feature-branch-only tags are rejected.
+
+The workflow **only proceeds** when run from `refs/heads/main` (i.e., `workflow_dispatch` from the main branch).
 
 ---
 
@@ -112,8 +115,8 @@ The workflow **checks out the requested tag** rather than assuming the default b
 - The GitHub `id-token: write` permission is scoped per job:
   - `testpypi-publish`: `id-token: write` for TestPyPI publication.
   - `pypi-publish`: `id-token: write` for PyPI publication.
-  - `testpypi-verify`: `id-token: none` — read-only, no token usage.
-  - `build`: inherits top-level permissions but makes no token-dependent API calls.
+  - `testpypi-verify`: `contents: read` — strictly read-only, no token usage.
+  - `build`: inherits top-level `contents: read` but makes no token-dependent API calls.
 
 **No `TESTPYPI_API_TOKEN` or `PYPI_API_TOKEN` secrets** are referenced in the workflow. If such secrets exist in the repository, they are ignored by this workflow.
 
@@ -149,6 +152,8 @@ Before publishing, the `build` job validates:
 | No prerelease | The version must not be a pre-release suffix (e.g. `a0`, `rc1`). |
 | Version consistency | After stripping the `v` prefix from the tag, the version must match `pyproject.toml`. |
 
+The workflow **only proceeds** when run from `refs/heads/main`.
+
 ---
 
 ## Duplicate Publication and Recovery
@@ -157,21 +162,9 @@ Before publishing, the `build` job validates:
 - A **duplicate version cannot simply be uploaded again** — the PyPI/TestPyPI servers will reject the upload with a "Version already exists" error.
 - If TestPyPI publication succeeds but **verification fails**, do **not** rerun the entire publishing workflow. Instead:
   1. The already-published version on TestPyPI remains unchanged.
-  2. Repair and rerun the `testpypi-verify` job against the **already-published version** and the **same build artifact**.
+  2. **Repair and rerun the `testpypi-verify` job against the already-published version and the same build artifact.**
   3. If verification passes, proceed to `pypi-publish` (which will publish the same version to PyPI, confirming immutability).
 - If a new distribution must be published after an unrecoverable packaging defect, use a **new patch version** (e.g. `1.0.2` after `1.0.1`).
-
----
-
-## PUBLISHING.md Documentation
-
-This file documents the exact four-job architecture, job dependencies, permission model, OIDC configuration, Trusted Publisher values, and release-tag validation rules.
-
-**Distinguishing three concepts:**
-
-1. **Workflow implementation** — the `.github/workflows/publish.yml` file.
-2. **GitHub environment protection configuration** — the `testpypi` and `pypi` environments in the repository settings, with required review rules.
-3. **Trusted Publisher registration** — the official registration on TestPyPy and PyPI dashboards (requires separate setup and is **not** claimed to be complete in this documentation).
 
 ---
 
@@ -199,7 +192,7 @@ pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
 - [x] Workflow does not trigger on pushes or pull requests.
 - [x] Four-job dependency chain: build → testpypi-publish → testpypi-verify → pypi-publish.
 - [x] `build` job has no `id-token: write` permission — read-only.
-- [x] `testpypi-verify` has `id-token: none` — strictly read-only.
+- [x] `testpypi-verify` has `contents: read` — strictly read-only.
 - [x] `testpypi-publish` and `pypi-publish` have `id-token: write` scoped to their jobs only.
 - [x] No API tokens, usernames, or passwords in the workflow YAML.
 - [x] `pypa/gh-action-pypi-publish` action is pinned to v1.14.3 SHA.
@@ -219,19 +212,6 @@ pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
 - OIDC must be set up in the repository settings for the `pypa/gh-action-pypi-publish` action to authenticate.
 - If the `pypi` environment approval rule is misconfigured, publication could proceed without human review — verify the GitHub dashboard settings.
 - The workflow is **explicitly manual** (`workflow_dispatch` only) and cannot be used for automated CI/CD on every merge.
-
----
-
-## Workflow Validation Results
-
-- **YAML syntax**: Valid (parsed successfully).
-- **Job dependency graph**: build → testpypi-publish → testpypi-verify → pypi-publish (strict).
-- **Permissions**: Only `testpypi-publish` and `pypi-publish` have `id-token: write`; `testpypi-verify` has `id-token: none`; `build` has no explicit write permission.
-- **Action pinning**: `pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086` (v1.14.3).
-- **No API-token references**: The workflow contains no `TESTPYPI_API_TOKEN`, `PYPI_API_TOKEN`, or similar secret references.
-- **Build artifact reuse**: The `build` job builds once; `testpypi-publish`, `testpypi-verify`, and `pypi-publish` all download the same artifact.
-- **Release-tag validation**: Implemented via workflow_dispatch input with version parity checks.
-- **YAML and workflow lint**: Valid YAML structure; no syntax errors.
 
 ---
 
@@ -261,15 +241,19 @@ The pipeline is fully implemented, validated, and documented. All four jobs are 
 | `.github/workflows/publish.yml` | Four-job publishing workflow (build → testpypi-publish → testpypi-verify → pypi-publish) |
 | `PUBLISHING.md` | Full documentation of architecture, trusted publisher config, release-tag validation, and security review |
 | `.github/verify_installation.py` | Verification script for TestPyPI installation (checks version, site-packages location) |
+| `.github/check_version_parity.py` | Version parity check script (pyproject.toml, __init__.py, uv.lock) |
+| `.github/inspect_wheel.py` | Wheel artifact inspection for unwanted files |
+| `.github/inspect_sdist.py` | SDist artifact inspection for unwanted files |
 
 ---
 
 ## Git Status
 
 - **Branch**: `chore/pypi-readiness`
-- **HEAD**: `1a11b3db92610a3cc803ffeec7e2c95dbf69e2bf`
+- **HEAD**: `b5b471f927657ef56fffbc4b899e099a0654c9f8`
 - **Main (v1.0.0)**: `ec27adb7335aa9cf2c827c78e7be9eab13e479fd` — **untouched**
-- **New files**: `publish.yml`, `PUBLISHING.md`, `verify_installation.py`
+- **New files**: `publish.yml`, `PUBLISHING.md`, `verify_installation.py`, `check_version_parity.py`, `inspect_wheel.py`, `inspect_sdist.py`
+- **Modified files**: `publish.yml`, `verify_installation.py`
 - **Untracked diagnostic files**: Preserved (60+ files not staged)
 
 ---
