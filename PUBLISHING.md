@@ -42,6 +42,8 @@ flowchart TD
 - **Verifies the requested tag exists remotely** in origin.
 - **Verifies tag commit is reachable from `origin/main`**.
 - **Verifies tag-to-package-version equality**: the version derived from the tag (strip `v` prefix) must match `project.version` in `pyproject.toml`, `__version__` in `src/agent_interop_lab/__init__.py`, and the `agent-interop-lab` package entry version in `uv.lock`.
+- **Exports the validated source commit SHA** as `source-commit` job output (peeled via `refs/tags/TAG^{commit}`).
+- **Exports the validated package version** as `tag-version` job output.
 - Runs offline checks: `ruff check`, `ruff format --check`, `mypy --strict`, `pytest`.
 - Runs the deterministic Mock benchmark (`mcp_reliability_v1.yaml` with `--agent mock`).
 - **Builds wheel and sdist exactly once** via `uv build --sdist --wheel`.
@@ -61,12 +63,13 @@ flowchart TD
 - Publication is to TestPyPI's official endpoint (`https://test.pypi.org/legacy/`).
 
 **TESTPYPI-VERIFY**
-- Depends on successful `testpypi-publish`.
+- Depends on successful `build` and `testpypi-publish`.
 - **Read-only permissions** (`contents: read`, no `id-token: write`).
-- **Checks out the same validated release tag** so benchmark fixtures are available.
+- **Checks out the exact source commit** (`needs.build.outputs.source-commit`) exported by the build job — not the tag reference directly.
+- **Verifies checked-out HEAD equals the expected source commit SHA** — rejects any mismatch before proceeding.
 - Creates a clean Python 3.12 environment.
 - Installs runtime dependencies from the **official PyPI index** using `pip install` with version constraints from `pyproject.toml`.
-- **Installs** `agent-interop-lab==<tag-version>` from TestPyPI using `--no-deps` (version derived from the validated release tag, `v` prefix stripped).
+- **Installs** `agent-interop-lab==<tag-version>` from TestPyPI using `--no-deps` (version from `needs.build.outputs.tag-version`, `v` prefix already stripped by the build job).
 - **Confirms** the installed version and that the package is in `site-packages`, not the repository source tree (`.github/verify_installation.py`).
 - **Runs** `interop --help` and `interop doctor`.
 - **Runs** the deterministic Mock benchmark using the installed interop executable directly (not `uv run`).
@@ -125,6 +128,17 @@ The build job validates that four values are identical:
 4. Version of the `agent-interop-lab` package entry in `uv.lock`
 
 This check runs **before** any distribution is built. A mismatch stops the workflow immediately. The validated tag version is exported as a job output (`tag-version`) and used by downstream jobs to install the correct package version from TestPyPI.
+
+### Exact Commit Pinning Across Build and Verification
+
+To guarantee that TestPyPI verification tests the exact same source that was built, the build job exports the resolved commit SHA as a job output:
+
+1. **Build job** resolves the release tag to its underlying commit (peeled via `refs/tags/TAG^{commit}`) and exports it as `source-commit`.
+2. **TestPyPI verification** checks out `needs.build.outputs.source-commit` — the exact commit SHA, not the tag reference.
+3. **TestPyPI verification** asserts that `git rev-parse HEAD` equals the expected source commit SHA. Any mismatch fails the workflow immediately.
+4. The validated package version is exported as `tag-version` and consumed by `testpypi-verify` via `needs.build.outputs.tag-version`.
+
+This commit pinning eliminates any risk that verification runs against a different source revision than the one that was built and tested.
 
 ---
 
