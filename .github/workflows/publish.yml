@@ -10,7 +10,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   build:
@@ -20,6 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12"]
+
+    permissions:
+      contents: read
 
     outputs:
       wheel-path: ${{ steps.build.outputs.wheel-path }}
@@ -75,18 +77,18 @@ jobs:
       - name: Upload distribution artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: distributions-${{ matrix.python-version }}
+          name: distributions-3.12
           path: |
-            dist/agent_interop_lab-${{ matrix.python-version }}-py3-none-any.whl
-            dist/agent_interop_lab-${{ matrix.python-version }}.tar.gz
+            dist/agent_interop_lab-3.12-py3-none-any.whl
+            dist/agent_interop_lab-3.12.tar.gz
           retention-days: 7
           if-no-files-found: error
 
       - name: Inspect wheel for unwanted files
-        run: python .github/inspect_wheel.py
+        run: python .github/inspect_wheel.py "${{ steps.build.outputs.wheel-path }}"
 
       - name: Inspect sdist for unwanted files
-        run: python .github/inspect_sdist.py
+        run: python .github/inspect_sdist.py "${{ steps.build.outputs.sdist-path }}"
 
   testpypi-publish:
     name: TestPyPI Publish
@@ -100,18 +102,18 @@ jobs:
 
     steps:
       - name: Checkout repository with full history
-        use: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
 
       - name: Setup Python
-        use: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
         with:
           python-version: "3.12"
 
       - name: Download distributions from build job
-        use: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
+        uses: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
         with:
           name: distributions-3.12
           path: dist
@@ -130,13 +132,13 @@ jobs:
 
     steps:
       - name: Checkout the validated release tag
-        use: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
 
       - name: Setup Python
-        use: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
         with:
           python-version: "3.12"
 
@@ -173,17 +175,17 @@ jobs:
 
     steps:
       - name: Checkout repository
-        use: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Setup Python
-        use: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
+        uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
         with:
           python-version: "3.12"
 
       - name: Download the same build artifact
-        use: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
+        uses: actions/download-artifact@4d28ba8e253e7cdc0e729f2d4f1e5c1e3e5f2b1e
         with:
           name: distributions-3.12
           path: dist
