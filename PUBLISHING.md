@@ -35,15 +35,18 @@ flowchart TD
 #### Job Responsibilities
 
 **BUILD**
+- **Restricted to `refs/heads/main`**: rejects dispatch from any other branch.
 - Reads the repository (read-only `contents: read`).
-- **Validates the requested release tag**: tag must be `v`-prefixed semver, exist remotely, resolve to a commit reachable from `origin/main`, and match package version metadata.
+- **Validates the requested release tag**: tag must match stable `vMAJOR.MINOR.PATCH` format (prerelease and malformed tags rejected).
 - **Checks out the requested tag** with full Git history (not the default branch).
+- **Verifies the requested tag exists remotely** in origin.
+- **Verifies tag commit is reachable from `origin/main`**.
 - **Verifies version parity** across `pyproject.toml`, `__init__.py`, and `uv.lock`.
 - Runs offline checks: `ruff check`, `ruff format --check`, `mypy --strict`, `pytest`.
 - Runs the deterministic Mock benchmark (`mcp_reliability_v1.yaml` with `--agent mock`).
 - **Builds wheel and sdist exactly once** via `uv build --sdist --wheel`.
-- **Inspects built distributions** for unwanted diagnostic files (`__pycache__`, `.pytest_cache`, `venv`, `interop`).
-- **Uploads one uniquely named artifact** (`distributions-<python-version>`) containing both distributions via `actions/upload-artifact`.
+- **Inspects built distributions** for unwanted diagnostic files (`__pycache__`, `.pytest_cache`, `.interop`, `venv`, `.env`, credentials).
+- **Uploads one artifact** (`distributions-3.12`) containing both `dist/*.whl` and `dist/*.tar.gz` via `actions/upload-artifact`.
 - No `id-token: write` permission — read-only.
 
 **TESTPYPI-PUBLISH**
@@ -61,13 +64,12 @@ flowchart TD
 - **Read-only permissions** (`contents: read`, no `id-token: write`).
 - **Checks out the same validated release tag** so benchmark fixtures are available.
 - Creates a clean Python 3.12 environment.
-- Installs runtime dependencies from the **official PyPI index** (e.g., `pip install click typer pydantic pyyaml mcp rich jinja2`).
-- **Installs** `agent-interop-lab==1.0.1` from TestPyPI using `--no-deps` (avoids dependency-confusion risks from mixing TestPyPI and PyPI indexes).
+- Installs runtime dependencies from the **official PyPI index** using `pip install` with version constraints from `pyproject.toml`.
+- **Installs** `agent-interop-lab==<tag-version>` from TestPyPI using `--no-deps` (version derived from the validated release tag, `v` prefix stripped).
 - **Confirms** the installed version and that the package is in `site-packages`, not the repository source tree.
 - **Runs** `interop --help` and `interop doctor`.
 - **Runs** the deterministic Mock benchmark using the installed interop executable directly (not `uv run`).
-- **Requires 10/10** benchmark tasks to pass.
-- Uses bounded retries for TestPyPI indexing delays (the benchmark command itself validates correctness).
+- **Requires all 10 benchmark tasks to pass.**
 - **Fails** the workflow if any validation step fails.
 
 **PYPI-PUBLISH**
@@ -95,15 +97,15 @@ flowchart TD
 
 The manually supplied release tag must satisfy all of the following:
 
+- **Workflow dispatched from `refs/heads/main`**: The build job rejects any dispatch from another branch.
 - **Match a stable** `v`-prefixed semantic version (e.g. `v1.0.1`; `v1.0.1-alpha` or `1.0.1` without `v` prefix are rejected).
-- **Exist remotely** in the repository (the workflow checks out the tag, not the default branch).
-- **Resolve to a commit** reachable from `origin/main`.
-- **Match package version metadata**: the version in `pyproject.toml` (after stripping the `v` prefix) must match the version in `__init__.py`, and both must match `uv.lock`. No prerelease versions allowed (e.g. `1.0.1a0` fails).
-- **Not be a tag already used for a different package version** — the workflow checks that the tag's commit corresponds to the expected version.
+- **Exist remotely** in the repository (verified via `git ls-remote --tags origin`).
+- **Resolve to a commit** reachable from `origin/main` (verified via `git merge-base --is-ancestor`).
+- **Match package version metadata**: the version in `pyproject.toml` (after stripping the `v` prefix) must match the version in `__init__.py`, and both must match `uv.lock`. No prerelease versions allowed.
 
-The workflow **checks out the requested tag** rather than assuming the default branch is the release source. Feature-branch-only tags are rejected.
+The workflow checks out the requested tag rather than the default branch. Feature-branch-only tags are rejected because the tag commit must be an ancestor of `origin/main`.
 
-The workflow **only proceeds** when run from `refs/heads/main` (i.e., `workflow_dispatch` from the main branch).
+The package version used for TestPyPI installation is derived from the tag by stripping the `v` prefix (e.g. `v1.0.1` → `1.0.1`).
 
 ---
 

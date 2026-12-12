@@ -1,54 +1,54 @@
 #!/usr/bin/env python
 """Check version parity across pyproject.toml, __init__.py, and uv.lock."""
-import tomllib, os, sys, re
+import sys
+import tomllib
 
+# Read pyproject.toml
 with open('pyproject.toml', 'rb') as f:
     pt = tomllib.load(f)
 
-with open('src/agent_interop_lab/__init__.py') as f:
-    init_content = f.read().strip()
-# Extract version using regex for robustness
-init_ver = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', init_content)
-if init_ver is None:
-    print('ERROR: Could not find __version__ in __init__.py')
+pyproject_version = pt.get('project', {}).get('version')
+if pyproject_version is None:
+    print('ERROR: Could not find [project] version in pyproject.toml')
     sys.exit(1)
-init_ver = init_ver.group(1)
 
-# Parse uv.lock: find the [[package]] section for agent-interop-lab
-with open('uv.lock') as f:
-    lock_content = f.read()
+# Read __init__.py
+with open('src/agent_interop_lab/__init__.py') as f:
+    init_content = f.read()
 
-# Find the package entry for agent-interop-lab
-lock_ver = None
-in_package = False
-pkg_name = None
-for line in lock_content.splitlines():
-    stripped = line.strip()
-    if stripped == '[[package]]':
-        in_package = True
-        pkg_name = None
-        continue
-    if in_package:
-        if stripped.startswith('name ='):
-            pkg_name = stripped.split('=', 1)[1].strip().strip('"')
-        elif stripped.startswith('version =') and pkg_name == 'agent-interop-lab':
-            lock_ver = stripped.split('=', 1)[1].strip().strip('"')
-            # Once we find the version, we can stop checking this package
-            # but we need to handle leaving the [[package]] section
-            # Set a flag or just continue - the next [[package]] will reset
+import re
+init_match = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', init_content)
+if init_match is None:
+    print('ERROR: Could not find __version__ in src/agent_interop_lab/__init__.py')
+    sys.exit(1)
+init_version = init_match.group(1)
+
+# Read uv.lock and find the [[package]] entry for agent-interop-lab
+with open('uv.lock', 'rb') as f:
+    lock_data = tomllib.load(f)
+
+lock_version = None
+for pkg in lock_data.get('package', []):
+    if pkg.get('name') == 'agent-interop-lab':
+        lock_version = pkg.get('version')
+        break
+
+if lock_version is None:
+    print('ERROR: Could not find [package] entry for agent-interop-lab in uv.lock')
+    sys.exit(1)
 
 # Check version parity
 errors = []
-if pt['project']['version'] != init_ver:
-    errors.append(f'pyproject={pt["project"]["version"]} != init__={init_ver}')
-if pt['project']['version'] != lock_ver:
-    errors.append(f'pyproject={pt["project"]["version"]} != uv.lock={lock_ver}')
-if init_ver != lock_ver:
-    errors.append(f'init__={init_ver} != uv.lock={lock_ver}')
+if pyproject_version != init_version:
+    errors.append(f'pyproject={pyproject_version} != init__={init_version}')
+if pyproject_version != lock_version:
+    errors.append(f'pyproject={pyproject_version} != uv.lock={lock_version}')
+if init_version != lock_version:
+    errors.append(f'init__={init_version} != uv.lock={lock_version}')
 
 if errors:
     for e in errors:
         print(f'Version mismatch: {e}')
     sys.exit(1)
 else:
-    print('Version parity OK:', pt['project']['version'])
+    print(f'Version parity OK: {pyproject_version}')

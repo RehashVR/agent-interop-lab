@@ -26,13 +26,61 @@ jobs:
     outputs:
       wheel-path: ${{ steps.build.outputs.wheel-path }}
       sdist-path: ${{ steps.build.outputs.sdist-path }}
+      tag-version: ${{ steps.tag-version.outputs.tag-version }}
 
     steps:
-      - name: Checkout repository with full history
+      - name: Check workflow dispatched from main
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "ERROR: Publish workflow must be dispatched from refs/heads/main, got ${{ github.ref }}"
+            exit 1
+          fi
+
+      - name: Validate release tag format
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          echo "Requested tag: $TAG"
+          # Validate stable vMAJOR.MINOR.PATCH, reject prerelease and malformed
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "ERROR: Tag '$TAG' does not match stable vMAJOR.MINOR.PATCH format (prerelease rejected)"
+            exit 1
+          fi
+
+      - name: Extract tag version
+        id: tag-version
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          VERSION="${TAG#v}"
+          echo "tag-version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Package version: $VERSION"
+
+      - name: Checkout requested release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ github.event.inputs.tag }}
+
+      - name: Verify requested tag exists remotely
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if ! git ls-remote --tags origin | grep -q "refs/tags/$TAG"; then
+            echo "ERROR: Remote tag '$TAG' does not exist in origin"
+            exit 1
+          fi
+
+      - name: Verify tag ancestry from origin/main
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          git fetch origin main --depth=1
+          TAG_COMMIT=$(git rev-parse "refs/tags/$TAG")
+          MAIN_COMMIT=$(git rev-parse origin/main)
+          echo "Tag commit: $TAG_COMMIT"
+          echo "Main commit: $MAIN_COMMIT"
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" "$MAIN_COMMIT"; then
+            echo "ERROR: Tag '$TAG' commit is not reachable from origin/main"
+            exit 1
+          fi
 
       - name: Setup Python
         uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
@@ -73,14 +121,16 @@ jobs:
           SDIST=$(ls -1 dist/*.tar.gz | head -1)
           echo "wheel-path=$WHEEL" >> $GITHUB_OUTPUT
           echo "sdist-path=$SDIST" >> $GITHUB_OUTPUT
+          echo "Wheel: $WHEEL"
+          echo "SDIST: $SDIST"
 
       - name: Upload distribution artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: distributions-3.12
           path: |
-            dist/agent_interop_lab-3.12-py3-none-any.whl
-            dist/agent_interop_lab-3.12.tar.gz
+            dist/*.whl
+            dist/*.tar.gz
           retention-days: 7
           if-no-files-found: error
 
@@ -101,7 +151,7 @@ jobs:
       id-token: write
 
     steps:
-      - name: Checkout repository with full history
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -136,23 +186,32 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ github.event.inputs.tag }}
 
       - name: Setup Python
         uses: actions/setup-python@68c5dbd3356ce3c36f34e8d5f5c1de5c360e6670
         with:
           python-version: "3.12"
 
-      - name: Install runtime dependencies from PyPI
+      - name: Extract tag version for install
+        id: tag-version
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          VERSION="${TAG#v}"
+          echo "tag-version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Package version: $VERSION"
+
+      - name: Install pip
         run: python -m pip install --upgrade pip
 
-      - name: Install click typer pydantic pyyaml mcp rich jinja2
-        run: pip install click typer pydantic pyyaml mcp rich jinja2
+      - name: Install runtime dependencies from PyPI
+        run: pip install "typer>=0.12,<0.13" "click>=8.0,<8.1" "pydantic>=2.10,<3" "pyyaml>=6.0.2,<7" "mcp>=1.30.0,<2" "rich>=13.9,<14" "jinja2>=3.1.4,<4"
 
       - name: Install agent-interop-lab from TestPyPI (no deps)
-        run: pip install --index-url https://test.pypi.org/simple/ --no-deps agent-interop-lab==1.0.1
+        run: pip install --index-url https://test.pypi.org/simple/ --no-deps "agent-interop-lab==${{ steps.tag-version.outputs.tag-version }}"
 
       - name: Confirm installed version and location
-        run: python .github/verify_installation.py
+        run: EXPECTED_VERSION=${{ steps.tag-version.outputs.tag-version }} python .github/verify_installation.py
 
       - name: Run interop --help
         run: interop --help
@@ -161,7 +220,7 @@ jobs:
         run: interop doctor
 
       - name: Run deterministic Mock benchmark
-        run: uv run interop benchmark run tests/integration/benchmarks/suites/mcp_reliability_v1.yaml --agent mock
+        run: interop benchmark run tests/integration/benchmarks/suites/mcp_reliability_v1.yaml --agent mock
 
   pypi-publish:
     name: PyPI Publish
