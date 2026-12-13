@@ -104,22 +104,21 @@ jobs:
           echo "source-commit=${SOURCE_COMMIT}" >> $GITHUB_OUTPUT
           echo "Source commit: ${SOURCE_COMMIT}"
 
-      - name: Checkout workflow revision for preflight helper
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-          ref: ${{ github.sha }}
-          path: preflight-source
-          sparse-checkout: |
-            .github/verify_testpypi_existing.py
-          sparse-checkout-cone-mode: false
+      - name: Extract preflight helper from workflow revision
+        run: |
+          set -euo pipefail
+          PREFLIGHT_DIR="${RUNNER_TEMP}/testpypi-preflight"
+          mkdir -p "${PREFLIGHT_DIR}"
+          git cat-file -e "${GITHUB_SHA}:.github/verify_testpypi_existing.py"
+          git show "${GITHUB_SHA}:.github/verify_testpypi_existing.py" > "${PREFLIGHT_DIR}/verify_testpypi_existing.py"
+          test -s "${PREFLIGHT_DIR}/verify_testpypi_existing.py"
+          echo "Preflight helper extracted outside repository workspace."
 
       - name: Upload preflight helper artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: testpypi-preflight-script
-          path: preflight-source/.github/verify_testpypi_existing.py
+          path: "${RUNNER_TEMP}/testpypi-preflight/verify_testpypi_existing.py"
           retention-days: 7
           if-no-files-found: error
 
