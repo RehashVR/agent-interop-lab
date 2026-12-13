@@ -17,17 +17,22 @@ Rules:
     the job fails.
   - If an unexpected HTTP response occurs, the job fails clearly.
   - Never silently accepts a mismatched existing artifact.
+  - All metadata must be validated fail-closed before any digest comparison.
 """
 
 import hashlib
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
 
 PACKAGE_NAME = "agent-interop-lab"
 TESTPYPI_JSON_URL = "https://test.pypi.org/pypi/{package}/{version}/json"
+HTTP_NOT_FOUND = 404
+
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def sha256_of_file(filepath):
@@ -37,6 +42,12 @@ def sha256_of_file(filepath):
         for chunk in iter(lambda: f.read(8192), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def fail(message):
+    """Print an error message and exit with code 1."""
+    print(f"ERROR: {message}")
+    sys.exit(1)
 
 
 def fetch_testpypi_json(version):
@@ -50,30 +61,126 @@ def fetch_testpypi_json(version):
     url = TESTPYPI_JSON_URL.format(package=PACKAGE_NAME, version=version)
     try:
         with urllib.request.urlopen(url) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            return data
+            raw = response.read()
+            return json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as e:
-        if e.code == 404:
+        if e.code == HTTP_NOT_FOUND:
             return None
-        print(f"ERROR: Unexpected HTTP {e.code} fetching {url}: {e.reason}")
-        sys.exit(1)
+        fail(f"Unexpected HTTP {e.code} fetching {url}: {e.reason}")
     except urllib.error.URLError as e:
-        print(f"ERROR: Network error fetching {url}: {e.reason}")
-        sys.exit(1)
+        fail(f"Network error fetching {url}: {e.reason}")
     except json.JSONDecodeError as e:
-        print(f"ERROR: Malformed JSON response from {url}: {e}")
-        sys.exit(1)
+        fail(f"Malformed JSON response from {url}: {e}")
 
 
-def build_existing_map(metadata):
-    """Build a map of filename -> SHA256 from TestPyPI distribution URLs."""
-    existing = {}
-    for url_info in metadata.get("urls", []):
-        filename = url_info.get("filename")
-        digest = url_info.get("digests", {}).get("sha256")
-        if filename and digest:
-            existing[filename] = digest
-    return existing
+def _validate_url_record(url_info, idx):
+    """Validate a single URL record from TestPyPI metadata.
+
+    Returns (filename, sha256_digest) after validation.
+    Exits with code 1 on any structural problem.
+    """
+    if not isinstance(url_info, dict):
+        fail(f"TestPyPI URL record at index {idx} is not an object")
+
+    filename = url_info.get("filename")
+    if not filename or not isinstance(filename, str):
+        fail(f"TestPyPI URL record at index {idx} has missing or non-string filename")
+
+    digests = url_info.get("digests")
+    if not isinstance(digests, dict):
+        fail(f"TestPyPI URL record '{filename}' missing 'digests' object")
+
+    digest = digests.get("sha256")
+    if not digest or not isinstance(digest, str):
+        fail(f"TestPyPI URL record '{filename}' missing sha256 digest")
+
+    if not SHA256_HEX_RE.match(digest):
+        fail(f"TestPyPI URL record '{filename}' has invalid SHA256 digest: '{digest}'")
+
+    return filename, digest
+
+
+def validate_metadata_structure(metadata, version):
+    """Validate the complete structure of TestPyPI metadata fail-closed.
+
+    Returns a list of (filename, sha256_digest) tuples after full validation.
+    Exits with code 1 on any structural problem.
+    """
+    # Top-level must be an object (dict)
+    if not isinstance(metadata, dict):
+        fail(f"TestPyPI metadata is not a JSON object: {type(metadata).__name__}")
+
+    # Package information must exist with expected normalized name
+    info = metadata.get("info")
+    if not isinstance(info, dict):
+        fail("TestPyPI metadata missing 'info' object")
+    package_name = info.get("name")
+    if package_name != PACKAGE_NAME:
+        fail(f"TestPyPI package name mismatch: expected '{PACKAGE_NAME}', got '{package_name}'")
+
+    # Returned version must equal TAG_VERSION
+    info_version = info.get("version")
+    if info_version != version:
+        fail(f"TestPyPI version mismatch: expected '{version}', got '{info_version}'")
+
+    # urls must exist and be a non-empty list when version exists
+    urls = metadata.get("urls")
+    if not isinstance(urls, list):
+        fail("TestPyPI metadata missing 'urls' list")
+    if len(urls) == 0:
+        fail("TestPyPI metadata has empty 'urls' list for existing version")
+
+    # Validate each URL record
+    seen_filenames = set()
+    results = []
+    for idx, url_info in enumerate(urls):
+        filename, digest = _validate_url_record(url_info, idx)
+        if filename in seen_filenames:
+            fail(f"Duplicate filename in TestPyPI metadata: '{filename}'")
+        seen_filenames.add(filename)
+        results.append((filename, digest))
+
+    return results
+
+
+def validate_dist_directory(version):
+    """Validate the local dist/ directory fail-closed.
+
+    Returns a list of (filename, filepath) tuples for the expected artifacts.
+    Exits with code 1 on any structural problem.
+    """
+    dist_dir = "dist"
+    if not os.path.isdir(dist_dir):
+        fail("dist/ directory not found")
+
+    wheel_name = f"agent_interop_lab-{version}-py3-none-any.whl"
+    sdist_name = f"agent_interop_lab-{version}.tar.gz"
+
+    entries = os.listdir(dist_dir)
+    files = [e for e in entries if os.path.isfile(os.path.join(dist_dir, e))]
+
+    # Reject empty directory
+    if not files:
+        fail("dist/ directory is empty")
+
+    # Verify exactly one wheel and one sdist
+    wheel_files = [f for f in files if f == wheel_name]
+    sdist_files = [f for f in files if f == sdist_name]
+
+    if len(wheel_files) != 1:
+        fail(f"Expected exactly one wheel '{wheel_name}', found {len(wheel_files)}")
+    if len(sdist_files) != 1:
+        fail(f"Expected exactly one sdist '{sdist_name}', found {len(sdist_files)}")
+
+    # Reject unexpected distribution files
+    unexpected = [f for f in files if f not in (wheel_name, sdist_name)]
+    if unexpected:
+        fail(f"Unexpected distribution file(s) in dist/: {unexpected}")
+
+    return [
+        (wheel_name, os.path.join(dist_dir, wheel_name)),
+        (sdist_name, os.path.join(dist_dir, sdist_name)),
+    ]
 
 
 def main():
@@ -90,36 +197,34 @@ def main():
         print(f"Version {version} not found on TestPyPI. Initial upload permitted.")
         return
 
-    # Build map of existing filename -> SHA256
-    existing = build_existing_map(metadata)
+    # Validate metadata structure fail-closed before any digest comparison
+    url_records = validate_metadata_structure(metadata, version)
+
+    # Build map of existing filename -> SHA256 from validated metadata
+    existing = {}
+    for filename, digest in url_records:
+        existing[filename] = digest
+
     print(f"Found {len(existing)} existing distribution(s) on TestPyPI for {version}")
 
-    # Check each local distribution file
-    dist_dir = "dist"
-    if not os.path.isdir(dist_dir):
-        print("ERROR: dist/ directory not found")
-        sys.exit(1)
+    # Validate local dist/ directory fail-closed
+    expected_artifacts = validate_dist_directory(version)
 
-    for filename in sorted(os.listdir(dist_dir)):
-        filepath = os.path.join(dist_dir, filename)
-        if not os.path.isfile(filepath):
-            continue
-
+    # Check each expected artifact against TestPyPI metadata
+    for filename, filepath in expected_artifacts:
         local_sha256 = sha256_of_file(filepath)
         print(f"  {filename}: SHA256={local_sha256}")
 
         if filename in existing:
             existing_sha256 = existing[filename]
             if local_sha256 == existing_sha256:
-                print(f"    Matches existing TestPyPI artifact - will be skipped")
+                print("    Matches existing TestPyPI artifact - will be skipped")
             else:
                 print(f"    MISMATCH: Existing TestPyPI SHA256={existing_sha256}")
-                print(
-                    "    ERROR: Refusing to proceed - existing artifact has different content"
-                )
+                print("    ERROR: Refusing to proceed - existing artifact has different content")
                 sys.exit(1)
         else:
-            print(f"    New file - will be uploaded")
+            print("    New file - will be uploaded")
 
     print("All distribution checks passed. Safe to proceed with TestPyPI upload.")
 
