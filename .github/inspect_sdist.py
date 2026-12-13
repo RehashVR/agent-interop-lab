@@ -28,4 +28,13 @@ with tarfile.open(tds, 'r:gz') as t:
         if lower.endswith('.pyc') or lower.endswith('.pyo'):
             print(f'UNWANTED: {n}')
             sys.exit(1)
+        if any(part == 'preflight-source' for part in parts):
+            print(f'UNWANTED: {n}')
+            sys.exit(1)
+        if any(part == 'verify_testpypi_existing.py' for part in parts):
+            print(f'UNWANTED: {n}')
+            sys.exit(1)
+        if any(part == '.preflight-tool' for part in parts):
+            print(f'UNWANTED: {n}')
+            sys.exit(1)
 print('SDIST clean: 0 unwanted files')
