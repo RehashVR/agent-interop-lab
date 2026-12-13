@@ -114,11 +114,27 @@ jobs:
           test -s "${PREFLIGHT_DIR}/verify_testpypi_existing.py"
           echo "Preflight helper extracted outside repository workspace."
 
+      - name: Verify preflight helper file
+        run: |
+          set -euo pipefail
+          PREFLIGHT_PATH="${RUNNER_TEMP}/testpypi-preflight/verify_testpypi_existing.py"
+          if [[ ! -f "${PREFLIGHT_PATH}" ]]; then
+            echo "ERROR: Preflight helper not found at ${PREFLIGHT_PATH}"
+            exit 1
+          fi
+          if [[ ! -s "${PREFLIGHT_PATH}" ]]; then
+            echo "ERROR: Preflight helper is empty at ${PREFLIGHT_PATH}"
+            exit 1
+          fi
+          REAL_PATH=$(realpath "${PREFLIGHT_PATH}")
+          echo "Preflight helper verified at: ${REAL_PATH}"
+          echo "PREFLIGHT_PATH=${PREFLIGHT_PATH}" >> $GITHUB_OUTPUT
+
       - name: Upload preflight helper artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: testpypi-preflight-script
-          path: "${RUNNER_TEMP}/testpypi-preflight/verify_testpypi_existing.py"
+          path: ${{ runner.temp }}/testpypi-preflight/verify_testpypi_existing.py
           retention-days: 7
           if-no-files-found: error
 
