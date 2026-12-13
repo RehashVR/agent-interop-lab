@@ -1,5 +1,7 @@
 # Agent Interop Lab
 
+[![PyPI version](https://badge.fury.io/py/agent-interop-lab.svg)](https://pypi.org/project/agent-interop-lab/)
+
 **The Open-Source Compatibility and Reliability Testing Platform for AI Agents.**
 
 Agent Interop Lab verifies whether an AI agent actually completes a task instead

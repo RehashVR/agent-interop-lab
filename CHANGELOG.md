@@ -8,7 +8,10 @@
 - Build artifact hygiene: 44 exclude patterns added to prevent diagnostic files in sdist
 - Distribution acceptance checks completed: wheel and sdist both clean of unwanted files
 - Quality checks verified: 291 passed, 7 skipped, 0 failed; ruff lint/format clean; mypy strict clean
-- Package indexed and ready for PyPI publication (automation prepared, not published)
+- Published to PyPI: agent-interop-lab v1.0.1 available via pip install agent-interop-lab==1.0.1
+- Publishing workflow (chore/pypi-readiness): four-job pipeline (build → testpypi-publish → testpypi-verify → pypi-publish) with OIDC authentication, release-tag validation, version parity checks, artifact inspection, and 10/10 Mock benchmark gate
+- Distribution inspection: wheel and sdist both clean of unwanted diagnostic files
+- Independent installation verification: package installs cleanly from PyPI, version 1.0.1 confirmed, module located in site-packages, interop --help and interop doctor both succeed, Mock benchmark 10/10
 
 ## [1.0.0] — 2026-12-10
 
