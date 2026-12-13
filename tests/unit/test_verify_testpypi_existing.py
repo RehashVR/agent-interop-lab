@@ -97,6 +97,7 @@ class TestNoExistingProject:
     """Test: project/version returns HTTP 404."""
 
     def test_404_permits_initial_upload(self):
+        """HTTP 404 with valid local artifacts permits initial upload."""
         rc = run_checker(
             "1.0.1",
             {
@@ -106,6 +107,29 @@ class TestNoExistingProject:
             make_http_error(404, "Not Found"),
         )
         assert rc == 0
+
+    def test_404_missing_wheel_fails(self):
+        """HTTP 404 with missing wheel fails."""
+        rc = run_checker(
+            "1.0.1",
+            {"agent_interop_lab-1.0.1.tar.gz": "sdist content"},
+            make_http_error(404, "Not Found"),
+        )
+        assert rc != 0
+
+    def test_404_missing_sdist_fails(self):
+        """HTTP 404 with missing sdist fails."""
+        rc = run_checker(
+            "1.0.1",
+            {"agent_interop_lab-1.0.1-py3-none-any.whl": "wheel content"},
+            make_http_error(404, "Not Found"),
+        )
+        assert rc != 0
+
+    def test_404_empty_dist_fails(self):
+        """HTTP 404 with empty dist directory fails."""
+        rc = run_checker("1.0.1", {}, make_http_error(404, "Not Found"))
+        assert rc != 0
 
 
 class TestMatchingArtifacts:
@@ -204,9 +228,7 @@ class TestMetadataStructure:
     """Test: malformed or incomplete metadata structures."""
 
     def test_missing_urls(self):
-        metadata = {
-            "info": {"name": "agent-interop-lab", "version": "1.0.1"},
-        }
+        metadata = {"info": {"name": "agent-interop-lab", "version": "1.0.1"}}
         rc = run_checker(
             "1.0.1",
             {"agent_interop_lab-1.0.1-py3-none-any.whl": "wheel"},
@@ -229,9 +251,7 @@ class TestMetadataStructure:
     def test_missing_digests(self):
         metadata = {
             "info": {"name": "agent-interop-lab", "version": "1.0.1"},
-            "urls": [
-                {"filename": "agent_interop_lab-1.0.1-py3-none-any.whl"},
-            ],
+            "urls": [{"filename": "agent_interop_lab-1.0.1-py3-none-any.whl"}],
         }
         rc = run_checker(
             "1.0.1",
@@ -243,9 +263,7 @@ class TestMetadataStructure:
     def test_missing_sha256(self):
         metadata = {
             "info": {"name": "agent-interop-lab", "version": "1.0.1"},
-            "urls": [
-                {"filename": "agent_interop_lab-1.0.1-py3-none-any.whl", "digests": {}},
-            ],
+            "urls": [{"filename": "agent_interop_lab-1.0.1-py3-none-any.whl", "digests": {}}],
         }
         rc = run_checker(
             "1.0.1",
@@ -366,40 +384,93 @@ class TestNetworkErrors:
 class TestLocalDistDirectory:
     """Test: local dist/ directory validation."""
 
+    def _valid_metadata(self):
+        """Valid metadata with one dummy distribution."""
+        return make_fake_response(
+            {
+                "info": {"name": "agent-interop-lab", "version": "1.0.1"},
+                "urls": [
+                    {
+                        "filename": "agent_interop_lab-1.0.1-py3-none-any.whl",
+                        "digests": {"sha256": "a" * 64},
+                    },
+                ],
+            }
+        )
+
     def test_missing_wheel(self):
-        metadata = {
-            "info": {"name": "agent-interop-lab", "version": "1.0.1"},
-            "urls": [],
-        }
+        """Missing wheel with valid metadata fails."""
         rc = run_checker(
             "1.0.1",
             {"agent_interop_lab-1.0.1.tar.gz": "sdist"},
-            make_fake_response(metadata),
+            self._valid_metadata(),
         )
         assert rc != 0
 
     def test_missing_sdist(self):
-        metadata = {
-            "info": {"name": "agent-interop-lab", "version": "1.0.1"},
-            "urls": [],
-        }
+        """Missing sdist with valid metadata fails."""
         rc = run_checker(
             "1.0.1",
             {"agent_interop_lab-1.0.1-py3-none-any.whl": "wheel"},
-            make_fake_response(metadata),
+            self._valid_metadata(),
         )
         assert rc != 0
 
     def test_empty_dist_directory(self):
-        metadata = {
-            "info": {"name": "agent-interop-lab", "version": "1.0.1"},
-            "urls": [],
-        }
+        """Empty dist directory fails even with valid metadata."""
+        rc = run_checker("1.0.1", {}, self._valid_metadata())
+        assert rc != 0
+
+    def test_unexpected_file(self):
+        """Unexpected distribution file fails."""
         rc = run_checker(
             "1.0.1",
-            {},
-            make_fake_response(metadata),
+            {
+                "agent_interop_lab-1.0.1-py3-none-any.whl": "wheel",
+                "agent_interop_lab-1.0.1.tar.gz": "sdist",
+                "unexpected.txt": "unexpected",
+            },
+            self._valid_metadata(),
         )
+        assert rc != 0
+
+
+class TestHTTP404WithLocalValidation:
+    """Test: HTTP 404 must still validate local artifacts first."""
+
+    def test_404_permits_initial_upload(self):
+        """HTTP 404 with valid local artifacts permits initial upload."""
+        rc = run_checker(
+            "1.0.1",
+            {
+                "agent_interop_lab-1.0.1-py3-none-any.whl": "wheel content",
+                "agent_interop_lab-1.0.1.tar.gz": "sdist content",
+            },
+            make_http_error(404, "Not Found"),
+        )
+        assert rc == 0
+
+    def test_404_missing_wheel_fails(self):
+        """HTTP 404 with missing wheel fails."""
+        rc = run_checker(
+            "1.0.1",
+            {"agent_interop_lab-1.0.1.tar.gz": "sdist content"},
+            make_http_error(404, "Not Found"),
+        )
+        assert rc != 0
+
+    def test_404_missing_sdist_fails(self):
+        """HTTP 404 with missing sdist fails."""
+        rc = run_checker(
+            "1.0.1",
+            {"agent_interop_lab-1.0.1-py3-none-any.whl": "wheel content"},
+            make_http_error(404, "Not Found"),
+        )
+        assert rc != 0
+
+    def test_404_empty_dist_fails(self):
+        """HTTP 404 with empty dist directory fails."""
+        rc = run_checker("1.0.1", {}, make_http_error(404, "Not Found"))
         assert rc != 0
 
 

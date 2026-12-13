@@ -10,7 +10,8 @@ Exit codes:
   1 - Mismatch, error, or unexpected response detected
 
 Rules:
-  - If the project/version does not exist (HTTP 404), initial upload is permitted.
+  - If the project/version does not exist (HTTP 404), initial upload is permitted
+    ONLY after local distribution validation has succeeded.
   - If an existing distribution has an identical filename and SHA256, it is
     safe to skip (skip-existing will handle it).
   - If an existing distribution has the same filename but a different SHA256,
@@ -18,6 +19,7 @@ Rules:
   - If an unexpected HTTP response occurs, the job fails clearly.
   - Never silently accepts a mismatched existing artifact.
   - All metadata must be validated fail-closed before any digest comparison.
+  - Local distribution directory must be validated before any HTTP request.
 """
 
 import hashlib
@@ -189,15 +191,27 @@ def main():
         print("ERROR: TAG_VERSION environment variable not set")
         sys.exit(1)
 
-    # Fetch existing TestPyPI metadata for this version
+    # 1. Validate local dist/ directory FIRST (before any HTTP request)
+    # This ensures local artifacts are valid regardless of TestPyPI state
+    expected_artifacts = validate_dist_directory(version)
+
+    # Calculate local SHA256 digests
+    local_digests = {}
+    for filename, filepath in expected_artifacts:
+        local_sha256 = sha256_of_file(filepath)
+        local_digests[filename] = local_sha256
+        print(f"  {filename}: SHA256={local_sha256}")
+
+    # 2. Query TestPyPI JSON metadata
     metadata = fetch_testpypi_json(version)
 
     # If the version does not exist on TestPyPI, initial upload is permitted
+    # (but only after local validation has succeeded)
     if metadata is None:
         print(f"Version {version} not found on TestPyPI. Initial upload permitted.")
         return
 
-    # Validate metadata structure fail-closed before any digest comparison
+    # 3. Validate metadata structure fail-closed before any digest comparison
     url_records = validate_metadata_structure(metadata, version)
 
     # Build map of existing filename -> SHA256 from validated metadata
@@ -207,10 +221,7 @@ def main():
 
     print(f"Found {len(existing)} existing distribution(s) on TestPyPI for {version}")
 
-    # Validate local dist/ directory fail-closed
-    expected_artifacts = validate_dist_directory(version)
-
-    # Check each expected artifact against TestPyPI metadata
+    # Compare existing and local artifact digests
     for filename, filepath in expected_artifacts:
         local_sha256 = sha256_of_file(filepath)
         print(f"  {filename}: SHA256={local_sha256}")
