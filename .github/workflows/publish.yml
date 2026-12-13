@@ -113,6 +113,7 @@ jobs:
           path: preflight-source
           sparse-checkout: |
             .github/verify_testpypi_existing.py
+          sparse-checkout-cone-mode: false
 
       - name: Upload preflight helper artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
